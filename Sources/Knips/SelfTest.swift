@@ -1868,6 +1868,65 @@ import Vision
         let frozen = try await ScreenCapture.freeze(NSScreen.screens, content: content)
         for f in frozen { print("Bildschirm \(f.screen.localizedName): \(f.image.width)×\(f.image.height) px, Faktor \(f.scale)") }
         print("Fenster erkannt: \(ScreenCapture.windows().count)")
+        try await ownWindowsNeverInStill()
+    }
+
+    /// Eigene Fenster gehören nie ins Standbild — auch wenn SCShareableContent Knips noch nicht führt, weil sein Fenster
+    /// gerade erst erscheint. So läuft es beim Auswahl-Overlay: Die Fenster sind angelegt und nach vorn geholt, bevor das
+    /// Standbild die Liste abfragt, sind dort aber manchmal noch nicht angekommen. Dann landete das Overlay im Bild
+    /// (Fadenkreuz doppelt, Aufnahme abgedunkelt). Probe: 6 pt Magenta unten links, angelegt vor der Abfrage, gezeigt
+    /// erst danach. Gegenprobe ohne Ausschluss: Dort muss die Probe zu sehen sein.
+    static func ownWindowsNeverInStill() async throws {
+        guard let screen = NSScreen.main else { throw CaptureError.noDisplay }
+        let probe = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        ScreenSharing.apply(to: probe)
+        probe.setFrame(CGRect(x: screen.frame.minX, y: screen.frame.minY, width: 6, height: 6), display: false)
+        probe.level = .screenSaver
+        probe.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 1, alpha: 1)
+        probe.isOpaque = true
+        probe.hasShadow = false
+        probe.isReleasedWhenClosed = false
+        probe.animationBehavior = .none
+        probe.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        defer { probe.orderOut(nil) }
+
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let content = try await ScreenCapture.content()
+        let listed = content.applications.contains { $0.processID == pid }
+        guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { throw CaptureError.noDisplay }
+        probe.orderFrontRegardless()
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        /// Magenta in der Ecke unten links (10 × 10 px)?
+        func probeVisible(_ image: CGImage) -> Bool {
+            let w = image.width, h = image.height
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            guard let data = ctx.data else { return false }
+            let p = data.bindMemory(to: UInt8.self, capacity: ctx.bytesPerRow * h)
+            for y in max(0, h - 10)..<h {
+                for x in 0..<min(10, w) {
+                    let o = y * ctx.bytesPerRow + x * 4
+                    if p[o] > 220 && p[o + 1] < 40 && p[o + 2] > 220 { return true }
+                }
+            }
+            return false
+        }
+        guard let still = try await ScreenCapture.freeze([screen], content: content).first else { throw CaptureError.noDisplay }
+        let config = SCStreamConfiguration()
+        config.sourceRect = CGRect(x: 0, y: CGFloat(display.height) - 20, width: 20, height: 20)
+        config.width = 40
+        config.height = 40
+        config.showsCursor = false
+        let open = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: display, excludingWindows: []),
+                                                              configuration: config)
+        let inStill = probeVisible(still.image), inOpen = probeVisible(open)
+        print("Eigenes Fenster im Standbild: \(inStill ? "ja" : "nein") · Knips in der Liste: \(listed ? "ja" : "nein (Lücke nachgestellt)")"
+              + " · Gegenprobe ohne Ausschluss: \(inOpen ? "sichtbar" : "nicht sichtbar")")
+        if !inOpen { throw CheckFailed(message: "Gegenprobe: Probe ohne Ausschluss nicht im Bild — Prüfung ohne Aussage") }
+        if inStill { throw CheckFailed(message: "eigenes Fenster im Standbild") }
     }
 
     /// Vollbild-Aufnahmen in vier Varianten: nur Größe, Dauer und Rechenzeit, Dateien werden gelöscht.

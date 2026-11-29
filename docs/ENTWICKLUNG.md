@@ -67,7 +67,7 @@ Domäne `de.birkgroup.knips.sandbox` (`UserDefaults.knips`), die jeder Test zu B
 | `chrome` | Schwebeflächen ohne Bildschirm (Aufnahme-Attrappe): Aufnahme-Leiste, Countdown, Scroll-Leiste, Hinweise (HUD), Pin-Steuerung, Rahmen, Hinweiszeilen des Overlays, Menü während eines Videos — je über heller App und dunklem Grund |
 | `perf` / `record-bench` | Zeiten (Overlay, Speichern, Texterkennung) und Video-Varianten |
 | `video` | Video-Zensur mit Zeitbereich, Kürzen, MP4- und GIF-Export, Auto-Zensur im Video |
-| `capture` / `record 3` | echte Aufnahme — gibt nur Maße/Dauer aus, speichert keine Inhalte |
+| `capture` / `record 3` | echte Aufnahme — gibt nur Maße/Dauer aus, speichert keine Inhalte; `capture` prüft außerdem, dass eigene Fenster nie im Standbild landen, auch wenn ScreenCaptureKit Knips noch nicht führt (Probe 6 pt Magenta unten links, angelegt vor der Abfrage, gezeigt danach; Gegenprobe ohne Ausschluss) |
 
 Aus dem Terminal gestartet erbt das Binary dessen Bildschirm-Freigabe. End-to-End mit laufender App:
 `KNIPS_TEST_DIR=<ordner> build/Knips.app/Contents/MacOS/Knips &`, dann `open knips://debug-sample`,
@@ -241,7 +241,13 @@ Befehle, die das Auswahl-Overlay öffnen, nicht nebenbei testen — das Overlay 
 ## Tempo (gemessen 08.10.2026, M4, zwei 4K-Bildschirme)
 
 - Overlay erscheint sofort als nicht-aktivierendes Panel; das Standbild (~150–260 ms) wird darunter
-  aufgenommen. Knips-Fenster sind per Content-Filter ausgeschlossen, die Ziel-App bleibt aktiv.
+  aufgenommen. Knips-Fenster sind per Content-Filter ausgeschlossen, die Ziel-App bleibt aktiv. Den Eintrag von Knips
+  für den Filter merkt sich `ScreenCapture.ownApp`: Mit `onScreenWindowsOnly` führt ScreenCaptureKit nur Apps, deren
+  Fenster schon angekommen sind — Knips fehlte dort, wenn sonst kein Knips-Fenster sichtbar war und das gerade gezeigte
+  Overlay noch nicht. Der Filter schloss dann nichts aus, das Overlay landete im Standbild (Fadenkreuz doppelt, Aufnahme
+  abgedunkelt mit Hinweiszeile; bis 29.11.2026, nur manchmal — je nachdem, wann das Overlay ankam). Einmal geholt aus der Liste
+  aller Fenster; der Ausschluss gilt für die App, also auch für Fenster, die erst nach der Abfrage erscheinen. Dasselbe
+  gilt für Videos und Scroll-Screenshots (Rahmen, Leisten).
 - Nach dem Loslassen: 2 ms im Hauptthread. PNG-Kodierung, Schreiben, Vorschaubild laufen über
   `PNGPromise` im Hintergrund; die Zwischenablage liefert PNG/TIFF erst bei Anfrage.
   `CaptureStore.waitUntilWritten` vor Kopieren/Ziehen/Löschen/Öffnen.

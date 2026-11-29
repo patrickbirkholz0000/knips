@@ -32,20 +32,66 @@ enum CaptureError: LocalizedError {
     }
 }
 
+/// Eintrag von Knips in SCShareableContent, über Abfragen hinweg. Standbilder entstehen auch abseits des Hauptthreads.
+private final class OwnAppCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var app: SCRunningApplication?
+
+    func get() -> SCRunningApplication? {
+        lock.lock()
+        defer { lock.unlock() }
+        return app
+    }
+
+    func set(_ new: SCRunningApplication) {
+        lock.lock()
+        app = new
+        lock.unlock()
+    }
+}
+
 enum ScreenCapture {
     static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
     static func content() async throws -> SCShareableContent {
+        let content: SCShareableContent
         do {
-            return try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         } catch {
             if !hasPermission { throw CaptureError.noPermission }
             throw error
         }
+        await rememberOwnApp(from: content)
+        return content
     }
 
+    /// Knips selbst — für den Ausschluss aus Standbildern, Videos und Scroll-Screenshots. Auch wenn `content` Knips nicht
+    /// führt (siehe `rememberOwnApp`).
     static func ownApp(in content: SCShareableContent) -> SCRunningApplication? {
+        listedOwnApp(in: content) ?? ownAppCache.get()
+    }
+
+    private static func listedOwnApp(in content: SCShareableContent) -> SCRunningApplication? {
         content.applications.first { $0.processID == ProcessInfo.processInfo.processIdentifier }
+    }
+
+    private static let ownAppCache = OwnAppCache()
+
+    /// Mit `onScreenWindowsOnly` führt SCShareableContent nur Apps, deren Fenster schon auf dem Bildschirm angekommen sind.
+    /// Knips fehlte dort, solange keines seiner Fenster sichtbar war — auch direkt nach dem Zeigen des Auswahl-Overlays,
+    /// das vor dem Standbild erscheint. Der Filter schloss dann nichts aus, und das Overlay (abgedunkelt, Fadenkreuz, Lupe,
+    /// Hinweiszeile) landete im Standbild: Fadenkreuz doppelt, Aufnahme abgedunkelt. Darum merkt sich Knips seinen Eintrag,
+    /// notfalls einmal aus der Liste aller Fenster (Knips hat immer welche, auch verborgene). Der Ausschluss gilt für die
+    /// App, also auch für Fenster, die erst nach der Abfrage erscheinen.
+    private static func rememberOwnApp(from content: SCShareableContent) async {
+        if let app = listedOwnApp(in: content) {
+            ownAppCache.set(app)
+            return
+        }
+        guard ownAppCache.get() == nil,
+              let all = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
+              let app = listedOwnApp(in: all) else { return }
+        ownAppCache.set(app)
     }
 
     /// Eigene Fenster (Quick-Access-Karten, Pins, HUD) gehören nie ins Bild.

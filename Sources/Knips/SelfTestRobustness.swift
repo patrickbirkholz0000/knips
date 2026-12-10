@@ -520,7 +520,7 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
         started = true
     }
 
-    func stop() async throws -> Double {
+    func stop(deadline: Date?) async throws -> Double {
         stopped = true
         throw ScreenRecorder.RecorderError.noFrames
     }

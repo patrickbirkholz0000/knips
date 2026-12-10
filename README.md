@@ -22,6 +22,8 @@ Die Oberfläche ist auf Deutsch. [English version below](#english).
 - Bildschirmvideo als MP4: 30 oder 60 fps, Countdown, Mauszeiger, Klicks hervorheben, optional
   Kommentar über das Mikrofon. Standardmäßig in Bildschirmgröße, auf Wunsch HEVC. Auf dem Mac brauchen
   Klick-Hervorhebung und Mikrofon macOS 15.
+- Auf dem Mac nimmt das Video auch den Computerton auf, etwa die Gegenseite in einem Videocall
+  (abschaltbar). Mit Mikrofon landen beide in einer Tonspur.
 - Bild aus der Zwischenablage als schwebendes Fenster anpinnen, Bilddateien im Editor öffnen.
 
 **Nach der Aufnahme**
@@ -306,7 +308,9 @@ React (Windows 10 and 11). The user interface is in German.
 - Capture an area, a window or the whole screen on a frozen screen with a magnifier; repeat the last
   area, grab text from an area, scrolling screenshots.
 - Screen recording to MP4 (30 or 60 fps, countdown, cursor, click highlights, optional microphone;
-  on the Mac, click highlights and microphone need macOS 15).
+  on the Mac, click highlights and microphone need macOS 15). On the Mac, recordings also include the
+  computer's audio, such as the other side of a video call (can be turned off); with the microphone on,
+  both end up in a single audio track.
 - Cards in the bottom-left corner to open, copy, pin, drag out or delete a capture; history window.
 - Image editor: arrow, rectangle, ellipse, line, text, numbering, highlighter, crop, zoom, background
   frame. Censoring with solid bars (default), pixelation or blur; click on text to cover the line.

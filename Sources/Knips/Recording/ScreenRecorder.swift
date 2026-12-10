@@ -6,8 +6,9 @@ import ScreenCaptureKit
 protocol RecordingSession: AnyObject, Sendable {
     var url: URL { get }
     func start() async throws
-    /// Beendet die Aufnahme und liefert die Dauer in Sekunden.
-    func stop() async throws -> Double
+    /// Beendet die Aufnahme und liefert die Dauer in Sekunden. `deadline`: bis wann das Zusammenführen der Tonspuren
+    /// fertig sein muss (Beenden der App); danach bleibt die Datei mit getrennten Spuren.
+    func stop(deadline: Date?) async throws -> Double
     /// Bricht ab und löscht die Datei.
     func cancel() async
 }
@@ -24,11 +25,15 @@ final class ScreenRecordingSession: RecordingSession, @unchecked Sendable {
     }
 
     func start() async throws { try await recorder.start(options) }
-    func stop() async throws -> Double { try await recorder.stop() }
+    func stop(deadline: Date?) async throws -> Double { try await recorder.stop(deadline: deadline) }
     func cancel() async { await recorder.cancel() }
 }
 
 /// SCStream → AVAssetWriter (H.264-MP4). Läuft komplett auf einer eigenen Queue.
+///
+/// Ton: Computerton (`.audio`, Stereo, ohne Knips' eigene Töne) und Mikrofon (`.microphone`, macOS 15) kommen über je
+/// einen `AudioFeed` in eine eigene Spur. Sind beide dabei, entsteht die Datei erst als `tracksURL`; nach dem Stopp
+/// mischt `AudioMixdown` beide zu einer Spur nach `url` — Player spielen meist nur die erste Tonspur.
 final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     enum RecorderError: LocalizedError {
         case noFrames, writer(String)
@@ -49,11 +54,17 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         var fps: Int
         var showsCursor: Bool
         var microphone: Bool
+        /// Ton aus anderen Apps, z. B. die Stimme im Videocall (ScreenCaptureKit `.audio`).
+        var systemAudio = false
         var hevc = false
         var showsClicks = false
     }
 
     let url: URL
+    #if KNIPS_DEV
+    /// Nur Selbsttest: Datei mit getrennten Tonspuren nach dem Mischen behalten (zum Nachmessen).
+    var keepsTracks = false
+    #endif
     var onStreamError: ((Error) -> Void)?
     /// Der Writer nimmt nichts mehr an (z. B. Platte voll) — einmal gemeldet, aus der Aufnahme-Queue.
     var onWriterError: ((Error) -> Void)?
@@ -62,7 +73,10 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var stream: SCStream?
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
-    private var audioInput: AVAssetWriterInput?
+    private var micFeed: AudioFeed?
+    private var systemFeed: AudioFeed?
+    /// Mit Mikrofon und Computerton: erst beide Spuren hierhin, nach dem Stopp gemischt nach `url`.
+    private var tracksURL: URL?
     private var started = false
     private var failed = false
     private var firstPTS = CMTime.invalid
@@ -73,11 +87,27 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         self.url = url
     }
 
+    /// Datei mit getrennten Tonspuren neben `url`.
+    static func tracksURL(for url: URL) -> URL {
+        url.deletingPathExtension().appendingPathExtension("spuren.mp4")
+    }
+
+    /// Welche Tonquellen mit diesen Einstellungen tatsächlich aufnehmen (Mikrofon über ScreenCaptureKit erst ab macOS 15).
+    static func audioSources(microphone: Bool, systemAudio: Bool) -> (microphone: Bool, system: Bool) {
+        var mic = false
+        if microphone, #available(macOS 15.0, *) { mic = true }
+        return (mic, systemAudio)
+    }
+
     func start(_ o: Options) async throws {
         fps = o.fps
         let w = Int(o.pixelSize.width), h = Int(o.pixelSize.height)
+        let sources = Self.audioSources(microphone: o.microphone, systemAudio: o.systemAudio)
+        let mixes = sources.microphone && sources.system
+        let fileURL = mixes ? Self.tracksURL(for: url) : url
         try? FileManager.default.removeItem(at: url)
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        if mixes { try? FileManager.default.removeItem(at: fileURL) }
+        let writer = try AVAssetWriter(outputURL: fileURL, fileType: .mp4)
         // HEVC braucht für gleiche Qualität gut die Hälfte der Bitrate.
         let bitsPerPixel = o.hevc ? 0.05 : 0.09
         let bitrate = max(1_500_000, min(40_000_000, Int(Double(w * h * o.fps) * bitsPerPixel)))
@@ -102,21 +132,23 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         guard writer.canAdd(video) else { throw RecorderError.writer("Videospur") }
         writer.add(video)
 
-        var wantsMic = false
-        if o.microphone, #available(macOS 15.0, *) {
+        // Reihenfolge: Mikrofon zuerst. Bleibt die Datei ausnahmsweise ungemischt, spielen Player wie bisher die Stimme.
+        func audioInput(channels: Int, bitRate: Int) -> AVAssetWriterInput? {
             let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: 128_000,
+                AVNumberOfChannelsKey: channels,
+                AVEncoderBitRateKey: bitRate,
             ])
             audio.expectsMediaDataInRealTime = true
-            if writer.canAdd(audio) {
-                writer.add(audio)
-                audioInput = audio
-                wantsMic = true
-            }
+            guard writer.canAdd(audio) else { return nil }
+            writer.add(audio)
+            return audio
         }
+        micFeed = sources.microphone ? audioInput(channels: 1, bitRate: 128_000).map { AudioFeed(sink: $0, mono: true) } : nil
+        systemFeed = sources.system ? audioInput(channels: 2, bitRate: 192_000).map { AudioFeed(sink: $0, mono: false) } : nil
+        let wantsMic = micFeed != nil, wantsSystem = systemFeed != nil
+        tracksURL = mixes ? fileURL : nil
         guard writer.startWriting() else { throw RecorderError.writer(writer.error?.localizedDescription ?? "Start") }
         self.writer = writer
         self.videoInput = video
@@ -134,12 +166,21 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         config.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         config.colorSpaceName = CGColorSpace.sRGB
         if o.showsClicks, #available(macOS 15.0, *) { config.showMouseClicks = true }
-        config.capturesAudio = false
+        config.capturesAudio = wantsSystem
+        if wantsSystem {
+            config.sampleRate = 48_000
+            config.channelCount = 2
+            // Auslöser-Ton und andere Töne von Knips gehören nicht ins Video.
+            config.excludesCurrentProcessAudio = true
+        }
         if wantsMic, #available(macOS 15.0, *) {
             config.captureMicrophone = true
         }
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        if wantsSystem {
+            try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
+        }
         if wantsMic, #available(macOS 15.0, *) {
             try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue)
         }
@@ -147,8 +188,36 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         self.stream = stream
     }
 
-    /// Beendet die Aufnahme und liefert die Dauer in Sekunden.
-    func stop() async throws -> Double {
+    /// Beendet die Aufnahme und liefert die Dauer in Sekunden. Mit zwei Tonspuren werden sie danach zu einer
+    /// gemischt; geht das nicht (oder nicht bis `deadline`), bleibt die Aufnahme mit getrennten Spuren erhalten.
+    func stop(deadline: Date? = nil) async throws -> Double {
+        let fm = FileManager.default
+        let duration: Double
+        do {
+            duration = try await finishFile()
+        } catch {
+            if let tracksURL { try? fm.removeItem(at: tracksURL) }
+            throw error
+        }
+        guard let tracksURL else { return duration }
+        do {
+            let result = try await AudioMixdown.mix(tracksURL, to: url, deadline: deadline)
+            var keep = false
+            #if KNIPS_DEV
+            keep = keepsTracks
+            #endif
+            if !keep { try? fm.removeItem(at: tracksURL) }
+            Log.info("Tonspuren gemischt: \(result.mixedTracks) in \(String(format: "%.2f", result.seconds)) s")
+        } catch {
+            Log.error("Tonspuren nicht gemischt, Aufnahme behält getrennte Spuren: \(error.localizedDescription)")
+            try? fm.removeItem(at: url)
+            try fm.moveItem(at: tracksURL, to: url)
+        }
+        return duration
+    }
+
+    /// Schließt die Datei des Writers ab (bei zwei Tonspuren `tracksURL`).
+    private func finishFile() async throws -> Double {
         let endHost = CMClockGetTime(CMClockGetHostTimeClock())
         if let stream { try? await stream.stopCapture() }
         stream = nil
@@ -159,8 +228,15 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                     cont.resume(throwing: RecorderError.noFrames)
                     return
                 }
+                // Wartenden Ton noch schreiben, dann die Spuren schließen.
+                for (name, feed) in [("Mikrofon", micFeed), ("Computerton", systemFeed)] {
+                    guard let feed else { continue }
+                    _ = feed.flush(timeout: 0.5)
+                    (feed.sink as? AVAssetWriterInput)?.markAsFinished()
+                    Log.info(String(format: "Ton %@: Lücken %.2f s, Überlappung %.2f s, verworfen %.2f s",
+                                    name, feed.silenceSeconds, feed.trimmedSeconds, feed.droppedSeconds))
+                }
                 videoInput?.markAsFinished()
-                audioInput?.markAsFinished()
                 // SCStream liefert nur bei Bildänderungen neue Frames — das letzte Bild bis zum Stopp halten.
                 var end = endHost
                 let gap = CMTimeSubtract(endHost, lastPTS).seconds
@@ -186,6 +262,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             writer = nil
         }
         try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: Self.tracksURL(for: url))
     }
 
     // MARK: SCStreamOutput
@@ -210,11 +287,17 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             }
             return
         }
-        if #available(macOS 15.0, *), type == .microphone {
-            guard started, let audioInput, audioInput.isReadyForMoreMediaData,
-                  CMTimeCompare(sampleBuffer.presentationTimeStamp, firstPTS) >= 0 else { return }
-            audioInput.append(sampleBuffer)
+        let feed: AudioFeed?
+        if type == .audio {
+            feed = systemFeed
+        } else if #available(macOS 15.0, *), type == .microphone {
+            feed = micFeed
+        } else {
+            feed = nil
         }
+        // Ton erst ab dem ersten Bild: Dort beginnt die Sitzung des Writers.
+        guard started, let feed, CMTimeCompare(sampleBuffer.presentationTimeStamp, firstPTS) >= 0 else { return }
+        if !feed.append(sampleBuffer), writer.status == .failed { writerFailed(writer) }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {

@@ -104,6 +104,8 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
     @Published var recordingShowCursor: Bool { didSet { d.set(recordingShowCursor, forKey: "recordingShowCursor") } }
     @Published var recordingCountdown: Bool { didSet { d.set(recordingCountdown, forKey: "recordingCountdown") } }
     @Published var recordingMicrophone: Bool { didSet { d.set(recordingMicrophone, forKey: "recordingMicrophone") } }
+    /// Ton aus anderen Apps mit aufnehmen (Videocall, Video im Browser). Mit Mikrofon zusammen eine gemischte Spur.
+    @Published var recordingSystemAudio: Bool { didSet { d.set(recordingSystemAudio, forKey: "recordingSystemAudio") } }
     /// Videos in Bildschirmgröße (1×): halb so große Dateien wie Retina (gemessen 08.10.2026).
     @Published var recordingAtScreenSize: Bool { didSet { d.set(recordingAtScreenSize, forKey: "recordingAtScreenSize") } }
     @Published var recordingHEVC: Bool { didSet { d.set(recordingHEVC, forKey: "recordingHEVC") } }
@@ -167,6 +169,7 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
         recordingShowCursor = d.object(forKey: "recordingShowCursor") as? Bool ?? true
         recordingCountdown = d.object(forKey: "recordingCountdown") as? Bool ?? true
         recordingMicrophone = d.object(forKey: "recordingMicrophone") as? Bool ?? false
+        recordingSystemAudio = d.object(forKey: "recordingSystemAudio") as? Bool ?? true
         recordingAtScreenSize = d.object(forKey: "recordingAtScreenSize") as? Bool ?? true
         recordingHEVC = d.object(forKey: "recordingHEVC") as? Bool ?? false
         recordingShowClicks = d.object(forKey: "recordingShowClicks") as? Bool ?? true

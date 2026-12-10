@@ -55,8 +55,8 @@ import SwiftUI
         let options = ScreenRecorder.Options(display: display, sourceRect: sourceRect, pixelSize: pixelSize,
                                              excludedApps: ScreenCapture.ownApp(in: content).map { [$0] } ?? [],
                                              fps: settings.recordingFPS, showsCursor: settings.recordingShowCursor,
-                                             microphone: settings.recordingMicrophone, hevc: settings.recordingHEVC,
-                                             showsClicks: settings.recordingShowClicks)
+                                             microphone: settings.recordingMicrophone, systemAudio: settings.recordingSystemAudio,
+                                             hevc: settings.recordingHEVC, showsClicks: settings.recordingShowClicks)
         let session = ScreenRecordingSession(recorder: recorder, options: options)
         recorder.onStreamError = { [weak self, weak session] error in
             DispatchQueue.main.async {
@@ -127,7 +127,8 @@ import SwiftUI
         }
     }
 
-    func stop(save: Bool) {
+    /// `deadline`: bis wann Mikrofon und Computerton zu einer Spur gemischt sein müssen (nur beim Beenden der App).
+    func stop(save: Bool, deadline: Date? = nil) {
         switch phase {
         case .idle, .finishing:
             return
@@ -152,7 +153,7 @@ import SwiftUI
                 return
             }
             do {
-                _ = try await recorder.stop()
+                _ = try await recorder.stop(deadline: deadline)
                 let item = try await CaptureStore.shared.addVideo(from: recorder.url, scale: scale)
                 Telemetry.count(.recordingSaved)
                 teardown()
@@ -171,7 +172,9 @@ import SwiftUI
     /// Beenden der App: laufende Aufnahme speichern (Countdown/Start verwerfen) und warten, bis sie angelegt ist.
     func finishForQuit() async {
         switch phase {
-        case .recording: stop(save: true)
+        // Mischen der Tonspuren darf das Beenden nicht über `QuitGuard.timeout` ziehen: Danach bleiben sie getrennt.
+        // 4 s bleiben fürs Ablegen.
+        case .recording: stop(save: true, deadline: Date().addingTimeInterval(QuitGuard.timeout - 4))
         case .starting, .countdown: stop(save: false)
         case .idle, .finishing: break
         }
@@ -338,24 +341,20 @@ private struct RecordingControlsView: View {
     @ObservedObject var controller: RecordingController
     @ObservedObject private var settings = AppSettings.shared
 
-    /// Das Mikrofon nimmt nur ab macOS 15 mit auf (`ScreenRecorder`).
-    private var microphone: Bool {
-        guard settings.recordingMicrophone else { return false }
-        if #available(macOS 15.0, *) { return true }
-        return false
-    }
-
     var body: some View {
-        RecordingBar(elapsed: controller.elapsed, microphone: microphone,
+        // Das Mikrofon nimmt nur ab macOS 15 mit auf (`ScreenRecorder.audioSources`).
+        let sources = ScreenRecorder.audioSources(microphone: settings.recordingMicrophone, systemAudio: settings.recordingSystemAudio)
+        RecordingBar(elapsed: controller.elapsed, microphone: sources.microphone, systemAudio: sources.system,
                      stop: { controller.stop(save: true) }, discard: { controller.stop(save: false) })
     }
 }
 
 /// Aufnahme-Leiste, solange ein Video läuft (docs/design.md): dunkle Pille, roter
-/// pulsierender Punkt, Zeit in Mono, Mikrofon (wenn es mit aufnimmt), Verwerfen, „Stopp“ als Papier-Knopf.
+/// pulsierender Punkt, Zeit in Mono, Mikrofon und Computerton (wenn sie mit aufnehmen), Verwerfen, „Stopp“ als Papier-Knopf.
 struct RecordingBar: View {
     var elapsed: TimeInterval
     var microphone: Bool
+    var systemAudio = false
     var stop: () -> Void
     var discard: () -> Void
 
@@ -373,16 +372,8 @@ struct RecordingBar: View {
                 .frame(minWidth: 42, alignment: .leading)
                 .padding(.leading, 8)
                 .accessibilityLabel("Aufnahme läuft, \(Format.duration(elapsed))")
-            if microphone {
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color.brand(Brand.Dark.accent))
-                    .frame(width: 24, height: 24)
-                    .background(Circle().fill(Color.brand(Brand.Dark.accentSoft)))
-                    .padding(.leading, 8)
-                    .help("Mikrofon nimmt mit auf")
-                    .accessibilityLabel("Mikrofon nimmt mit auf")
-            }
+            if microphone { sourceBadge("mic.fill", "Mikrofon nimmt mit auf") }
+            if systemAudio { sourceBadge("speaker.wave.2.fill", "Computerton nimmt mit auf") }
             Spacer(minLength: 16)
             Button(action: discard) { Image(systemName: "trash") }
                 .buttonStyle(DarkIconButtonStyle(size: 30, symbolSize: 11.5, filled: false, tint: Brand.Dark.muted))
@@ -400,5 +391,17 @@ struct RecordingBar: View {
         .darkSurface(Capsule())
         .padding(Self.margin)
         .environment(\.colorScheme, .dark)
+    }
+
+    /// Runde Marke für eine Tonquelle, die mit aufnimmt.
+    private func sourceBadge(_ symbol: String, _ label: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(Color.brand(Brand.Dark.accent))
+            .frame(width: 24, height: 24)
+            .background(Circle().fill(Color.brand(Brand.Dark.accentSoft)))
+            .padding(.leading, 8)
+            .help(label)
+            .accessibilityLabel(label)
     }
 }

@@ -12,11 +12,13 @@ extension SelfTest {
         let backdrop = sampleImage(width: 1400, height: 880, scale: 2)
         var problems: [String] = []
 
-        // Aufnahme-Leiste: ohne und mit Mikrofon.
+        // Aufnahme-Leiste: ohne Ton, mit Mikrofon, mit Computerton, mit beidem.
         try chromeShot("chrome-aufnahme-leiste", out, backdrop) {
             VStack(spacing: 0) {
                 RecordingBar(elapsed: 8, microphone: false, stop: {}, discard: {})
                 RecordingBar(elapsed: 754, microphone: true, stop: {}, discard: {})
+                RecordingBar(elapsed: 31, microphone: false, systemAudio: true, stop: {}, discard: {})
+                RecordingBar(elapsed: 1805, microphone: true, systemAudio: true, stop: {}, discard: {})
             }
         }
 

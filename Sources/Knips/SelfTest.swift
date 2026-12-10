@@ -68,8 +68,9 @@ import Vision
             case "perf":
                 NSApp.setActivationPolicy(.accessory)
                 try runAsync { try await perf(out) }
-            case "record": try runAsync { try await record(out, seconds: Double(args.count > 2 ? args[2] : "3") ?? 3) }
+            case "record": try runAsync { try await record(out, seconds: Double(args.count > 2 ? args[2] : "3") ?? 3, flags: Set(args.dropFirst(3))) }
             case "record-bench": try runAsync { try await recordBench(out) }
+            case "audiomix": try runAsync { try await audioMix(out, long: args.count > 2 && args[2] == "lang") }
             case "track": try runAsync { try await track(out) }
             case "stitch": try stitch(out)
             case "ocr-bench": try ocrBench(out)
@@ -1955,21 +1956,51 @@ import Vision
         }
     }
 
-    static func record(_ out: URL, seconds: Double) async throws {
+    /// Echte Aufnahme 320 × 200 pt. `flags`: `ton` (Computerton), `mikro` (Mikrofon — nur wenn schon freigegeben,
+    /// fragt nie nach), `behalten` (Datei bleibt als `aufnahme-test.mp4`, mit beiden Tonspuren daneben als
+    /// `aufnahme-test.spuren.mp4`). Ohne `behalten` wird nichts gespeichert, nur Maße, Dauer und Pegel ausgegeben.
+    static func record(_ out: URL, seconds: Double, flags: Set<String> = []) async throws {
         let content = try await ScreenCapture.content()
         guard let screen = NSScreen.main, let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { throw CaptureError.noDisplay }
         let url = out.appendingPathComponent("aufnahme-test.mp4")
         let recorder = ScreenRecorder(url: url)
+        let keep = flags.contains("behalten")
+        recorder.keepsTracks = keep
+        let systemAudio = flags.contains("ton")
+        var microphone = flags.contains("mikro")
+        if microphone, AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
+            print("Mikrofon nicht freigegeben — Aufnahme ohne Mikrofon (keine Abfrage)")
+            microphone = false
+        }
+        let sources = ScreenRecorder.audioSources(microphone: microphone, systemAudio: systemAudio)
+        print("Ton: Computerton \(sources.system ? "an" : "aus"), Mikrofon \(sources.microphone ? "an" : "aus")")
         let rect = CGRect(x: 100, y: 100, width: 320, height: 200)
         try await recorder.start(.init(display: display, sourceRect: rect, pixelSize: CGSize(width: 640, height: 400),
-                                       excludedApps: [], fps: 30, showsCursor: true, microphone: false))
+                                       excludedApps: [], fps: 30, showsCursor: true, microphone: microphone,
+                                       systemAudio: systemAudio))
         try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        let t0 = Date()
         let duration = try await recorder.stop()
+        let stopTime = Date().timeIntervalSince(t0)
         let asset = AVURLAsset(url: url)
         let size = try await VideoInfo.pixelSize(of: asset)
         let fileDuration = try await asset.load(.duration).seconds
-        print("Aufnahme: \(Int(size.width))×\(Int(size.height)), \(String(format: "%.2f", fileDuration)) s (Recorder: \(String(format: "%.2f", duration)) s)")
-        try? FileManager.default.removeItem(at: url)
+        print("Aufnahme: \(Int(size.width))×\(Int(size.height)), \(String(format: "%.2f", fileDuration)) s (Recorder: \(String(format: "%.2f", duration)) s), Stopp inkl. Mischen \(String(format: "%.2f", stopTime)) s")
+        if sources.system || sources.microphone {
+            let info = try await MediaInfo.read(url)
+            print("Tonspuren: \(info.audioTracks), Kanäle: \(info.channels)")
+            if info.audioTracks != 1 { throw CheckFailed(message: "\(info.audioTracks) Tonspuren statt 1") }
+            let pcm = try await PCM.read(url)
+            var line: [String] = []
+            var t = 0.0
+            while t < fileDuration - 0.01 {
+                line.append(String(format: "%.0f", pcm.rmsDB(from: t, to: min(fileDuration, t + 0.5))))
+                t += 0.5
+            }
+            print("Pegel je 0,5 s (dBFS): \(line.joined(separator: " "))")
+            print(String(format: "Spitze: %.3f", pcm.peak(from: 0, to: fileDuration)))
+        }
+        if !keep { try? FileManager.default.removeItem(at: url) }
     }
 }
 

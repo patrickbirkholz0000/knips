@@ -64,10 +64,11 @@ Domäne `de.birkgroup.knips.sandbox` (`UserDefaults.knips`), die jeder Test zu B
 | `robust` | Ablage und Abläufe ohne Bildschirm: JPEG über 65 535 px → PNG, Ausweichordner bei nicht erreichbarer Ablage, Schreibfehler werden gemeldet, Aufräumen (Frist, `$TMPDIR/Knips`), Beenden wartet auf Schreibvorgänge; Aufnahme-Zustände mit einer Attrappe (belegt ab dem Start, Abbruch während Start/Countdown, Writer-Fehler, Beenden während der Aufnahme); zwei Auslöser kurz nacheinander für „Bildschirm“ und „Letzter Bereich“ ergeben eine Aufnahme (Standbild aus dem Speicher, `CaptureCoordinator.debugStill`) |
 | `ocr-bench` | Tempo und Trefferzahl der Texterkennung auf Testbildern im Speicher (4K/5K 2× und 1× textreich, hohe/breite Bilder, ohne Text) |
 | `menu` / `history` | Menü-Panel (auch mit Hinweis auf ein Update: `menu-update.png`, `menu-update-verfuegbar.png`) und Verlauf-Fenster (Verlauf leer und mit Video, Maus über der neuesten Karte, hell und dunkel; leerer Filter) |
-| `chrome` | Schwebeflächen ohne Bildschirm (Aufnahme-Attrappe): Aufnahme-Leiste, Countdown, Scroll-Leiste, Hinweise (HUD), Pin-Steuerung, Rahmen, Hinweiszeilen des Overlays, Menü während eines Videos — je über heller App und dunklem Grund |
+| `chrome` | Schwebeflächen ohne Bildschirm (Aufnahme-Attrappe): Aufnahme-Leiste (ohne Ton, Mikrofon, Computerton, beides), Countdown, Scroll-Leiste, Hinweise (HUD), Pin-Steuerung, Rahmen, Hinweiszeilen des Overlays, Menü während eines Videos — je über heller App und dunklem Grund |
 | `perf` / `record-bench` | Zeiten (Overlay, Speichern, Texterkennung) und Video-Varianten |
 | `video` | Video-Zensur mit Zeitbereich, Kürzen, MP4- und GIF-Export, Auto-Zensur im Video |
-| `capture` / `record 3` | echte Aufnahme — gibt nur Maße/Dauer aus, speichert keine Inhalte; `capture` prüft außerdem, dass eigene Fenster nie im Standbild landen, auch wenn ScreenCaptureKit Knips noch nicht führt (Probe 6 pt Magenta unten links, angelegt vor der Abfrage, gezeigt danach; Gegenprobe ohne Ausschluss) |
+| `audiomix [lang]` | Ton ohne Bildschirm und ohne Mikrofon: sanfter Begrenzer, Mono fürs Mikrofon aus Kanal 1 und 2 (Float32, Int16, Int24, Int32, verschränkt oder nicht), `AudioFeed` (Lücken mit Stille, Überlappung abgeschnitten, Warteschlange, wenn der Writer nicht bereit ist), Mischung zu genau einer Tonspur mit Einsätzen auf 20 ms genau und Bild per Passthrough, Mikrofon ohne einen einzigen Block, Pegel, Frist beim Beenden. `lang`: 30-Minuten-Aufnahme (gibt die Dauer des Mischens aus, prüft Länge, Pegel und den Einsatz nach 1780 s); mit `KNIPS_TEST_KEEP=1` bleiben die Dateien liegen |
+| `capture` / `record 3 [ton] [mikro] [behalten]` | echte Aufnahme — gibt nur Maße/Dauer aus, speichert keine Inhalte. `ton` nimmt den Computerton auf, `mikro` das Mikrofon (nur wenn schon erlaubt, fragt nie); dann auch Zahl der Tonspuren (Fehler, wenn nicht genau eine), Pegel je 0,5 s und Spitze. `behalten` lässt Video und Zwischendatei mit getrennten Spuren (`*.spuren.mp4`) im Ordner, etwa für `ffprobe`. `capture` prüft außerdem, dass eigene Fenster nie im Standbild landen, auch wenn ScreenCaptureKit Knips noch nicht führt (Probe 6 pt Magenta unten links, angelegt vor der Abfrage, gezeigt danach; Gegenprobe ohne Ausschluss) |
 
 Aus dem Terminal gestartet erbt das Binary dessen Bildschirm-Freigabe. End-to-End mit laufender App:
 `KNIPS_TEST_DIR=<ordner> build/Knips.app/Contents/MacOS/Knips &`, dann `open knips://debug-sample`,
@@ -127,7 +128,37 @@ Andere Faktoren und ungerade Maße (Fensteraufnahme mit halben Punkten) gehen we
 - Scroll-Screenshots behalten nur die neuen Zeilen, höchstens 60 000 px hoch (`ScrollStitcher.maxHeight`,
   dann Hinweis in der Leiste). Bilder, die nach „Fertig“ zurückkommen, werden verworfen (Sitzungsnummer).
 - Beenden während einer Aufnahme oder eines Schreibvorgangs (`QuitGuard`): Video bzw. Scroll-Screenshot wird
-  gespeichert, offene Schreibvorgänge abgewartet, höchstens 10 s.
+  gespeichert, offene Schreibvorgänge abgewartet, höchstens 10 s. Das Mischen der Tonspuren hat davon 6 s;
+  reicht das nicht, bleibt das Video mit getrennten Spuren.
+
+## Ton in Bildschirmvideos
+
+Standard: Computerton an („Computerton aufnehmen“, `recordingSystemAudio`), Mikrofon aus. Beide Schalter stehen in
+den Einstellungen unter Bildschirmaufnahme → Ton, die Leiste zeigt während der Aufnahme je Quelle ein Symbol.
+
+- ScreenCaptureKit liefert den Computerton (`capturesAudio`, 48 kHz Stereo, `excludesCurrentProcessAudio`: Töne von
+  Knips fehlen) und ab macOS 15 das Mikrofon (`captureMicrophone`) als getrennte Puffer. Auf macOS 14 gibt es nur den
+  Computerton (`ScreenRecorder.audioSources`).
+- Mit einer Quelle schreibt der Recorder sie direkt als einzige Tonspur. Mit beiden schreibt er zwei Spuren in
+  `<name>.spuren.mp4` (Mikrofon Mono AAC 128 kbit/s, Computerton Stereo 192 kbit/s). Nach dem Stopp mischt
+  `AudioMixdown` sie zu einer Stereo-Spur (AAC 192 kbit/s) und übernimmt das Bild unverändert. Grund: QuickTime
+  und Browser spielen nur die erste Tonspur. Scheitert das Mischen, wird die Zwischendatei zum Video, es geht
+  nichts verloren.
+- Pegel: Summe beider Quellen mit Lautstärke 1, darüber ein sanfter Begrenzer (unverändert bis 0,8, darüber `tanh`
+  bis höchstens 0,95). Mit der Decke 1,0 kam die Spitze nach AAC auf 1,019, mit 0,95 auf 0,982.
+- Gleichlauf: Der Writer reiht AAC-Blöcke lückenlos aneinander und übergeht Lücken in den Zeitstempeln. Ohne
+  Ausgleich rutschte der Computerton nach einer Pause nach vorn. `AudioFeed` legt deshalb jeden Block an die
+  Stelle seines Zeitstempels: Lücken über 10 ms füllt es mit Stille, Überlappung schneidet es ab. Ist der Writer
+  nicht bereit, warten Blöcke in einer Warteschlange (höchstens 50, dann fällt der älteste weg und wird
+  protokolliert). Ohne Warteschlange setzte der Ton nach 30 Minuten 42,5 ms zu spät ein.
+- Mikrofon: Mono aus dem Mittel von Kanal 1 und 2. Beim Umwandeln auf Mono summiert der Writer alle Kanäle;
+  ein USB-Audio-Interface mit 14 Kanälen kam damit 4- bis 5-fach zu laut an.
+- Encoder-Qualität „niedrig“: 30 Minuten mischen in 4 s statt 17 s, Sprache bei 192 kbit/s mit 38 statt 42 dB Abstand
+  zum Original. Gemessen 10.12.2026 (M5 Pro): Stopp mit Mischen bei kurzen Aufnahmen 0,06–0,08 s.
+- ScreenCaptureKit nimmt Ton aus Apps auf (Browser, Calls, auch wenn sie erst während der Aufnahme starten), aber
+  keine Kommandozeilen-Programme wie `say` oder `afplay`, die nach dem Start der Aufnahme loslegen. Zum Prüfen
+  einen Ton im Browser abspielen.
+- Ohne Kopfhörer nimmt das Mikrofon die Lautsprecher mit; im Video ist der Ton der Gegenseite dann doppelt.
 
 ## Nutzungsstatistik (Opt-in)
 
@@ -297,7 +328,7 @@ Fortschritt darunter). Die Kürzel-Übernahme ist modal (`NSApp.runModal`) wie f
 ## Nicht automatisch prüfbar
 
 Am Gerät testen: Maus-Hover auf den Karten (Klicks prüft `cards`), Ziehen aus den Karten in andere Apps,
-das interaktive Auswahl-Overlay, Mikrofon-Aufnahme. Außerdem: Bildschirm ab-/anstecken (Karten ziehen um,
+das interaktive Auswahl-Overlay, Mikrofon-Aufnahme, Ton aus einem echten Videocall (Browser, Discord). Außerdem: Bildschirm ab-/anstecken (Karten ziehen um,
 Overlay bricht ab, Scroll-Leiste beendet mit Speichern), volle Platte während einer echten Aufnahme
 (Writer-Fehler → Abbruch mit Meldung), Beenden über das Menü während einer echten Aufnahme.
 Editoren: Hover auf Werkzeugen und Knöpfen, Fenster ziehen an freier Stelle der oberen Leiste, Vollbild (die leere

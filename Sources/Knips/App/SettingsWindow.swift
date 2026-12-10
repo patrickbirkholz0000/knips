@@ -944,7 +944,11 @@ private struct RecordingPane: View {
                     BrandToggle(isOn: $settings.recordingCountdown, label: "Countdown")
                 }
             }
-            BrandSection(title: "Ton", footer: "Für gesprochene Erklärungen. Beim ersten Mal fragt macOS nach dem Mikrofon.") {
+            BrandSection(title: "Ton", footer: tonFooter) {
+                BrandRow(title: "Computerton aufnehmen", detail: "Was aus anderen Apps kommt, etwa die Stimme im Videocall. Töne von Knips nicht.") {
+                    BrandToggle(isOn: $settings.recordingSystemAudio, label: "Computerton aufnehmen")
+                }
+                BrandRowDivider()
                 BrandRow(title: "Mikrofon aufnehmen", detail: modern ? microphoneDetail : "Braucht macOS 15.") {
                     BrandToggle(isOn: Binding(get: { settings.recordingMicrophone }, set: {
                         settings.recordingMicrophone = $0
@@ -958,6 +962,10 @@ private struct RecordingPane: View {
                 }
             }
         }
+    }
+
+    private var tonFooter: String? {
+        modern ? "Mit beidem landen deine Stimme und der Computerton zusammen in einer Tonspur. Beim ersten Mal fragt macOS nach dem Mikrofon." : nil
     }
 
     private var microphoneDetail: String {

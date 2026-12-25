@@ -8,7 +8,7 @@ GitHub-CI (`.github/workflows/windows.yml`, Artefakt „knips-windows“ mit Sel
 
 | Teil | Was | Mac-Gegenstück |
 |---|---|---|
-| `crates/core` (`knips-core`) | Datenmodell, Einstellungen, Bildoperationen, Erkennung sensibler Daten, Scroll-Zusammensetzen, Verfolger für mitlaufende Balken, Video-Auto-Zensur, GIF, Karten-Raster. Plattformunabhängig, läuft und testet auf dem Mac. | Models, `SensitiveDetector`, `ScrollStitcher`, `VideoRedactor` (Logik) |
+| `crates/core` (`knips-core`) | Datenmodell, Einstellungen, Bildoperationen, Erkennung sensibler Daten, Scroll-Zusammensetzen, Verfolger für mitlaufende Balken, Video-Auto-Zensur, GIF, Umbau unterbrochener Aufnahmen (`mp4.rs`), Karten-Raster. Plattformunabhängig, läuft und testet auf dem Mac. | Models, `SensitiveDetector`, `ScrollStitcher`, `VideoRedactor` (Logik) |
 | `crates/platform` (`knips-platform`) | Windows-Schicht in `src/win/`: Monitore, Aufnahme (Desktop Duplication, Fallback Windows.Graphics.Capture), Fensterliste, Auswahl-Overlay (Direct2D), Aufnahmerahmen, Texterkennung (Windows.Media.Ocr), Zwischenablage (verzögertes Rendern), Kürzel (RegisterHotKey + Tastatur-Hook), Video (WGC → Media Foundation, Export, GIF), Explorer/Papierkorb, Auslöser-Ton. `src/mock/` = Attrappe mit identischer Schnittstelle, damit die App auf dem Mac startet. | ScreenCaptureKit, Vision, AVFoundation, Carbon, AppKit |
 | `src-tauri` (`knips`) | App: Zustand, Ablage (`store.rs`), Aufnahme-Ablauf (`coordinator.rs`), Bildschirmaufnahme, Scroll, Karten, Menü, Einblendung, Pins, Editor-/Video-Sitzungen, Tray, Befehle (`commands.rs`), Selbsttests (`selftest.rs`, Feature `dev`). | `CaptureCoordinator`, `CaptureStore`, Controller |
 | `src` (React + TS) | Alle Fenster als eine Seite, Ansicht über den Hash (`#/menu`, `#/cards`, `#/editor/<id>` …). IPC-Vertrag: `src/shared/ipc.ts` + `types.ts`. Renderer für Bilder: `src/editor/renderer.ts` (Editor-Vorschau und gespeicherte Datei). | SwiftUI-Views, `Renderer.swift` |
@@ -102,7 +102,7 @@ Alle zusammen: `scripts/selftest.ps1` (macht die CI). Nur einige in der CI, ohne
 | `hotkeyrecord` | Kürzel ändern wie ein Nutzer: Einstellungen → Tastaturkürzel, Knopf anklicken (im Fenster und einmal mit simulierter Maus), Tasten per `SendInput` als fremde Eingabe (nicht `OWN_INJECT`). Nur „A“, Umschalt+A, Pos1, Strg+Umschalt+K/L, Umschalt+F7 und Entf: Ereignis `hotkey-recorded`, Einstellung, Anzeige, das neue Kürzel löst aus, das alte nicht mehr; einzelne Tasten zum Tippen mit Hinweis „… wirkt jetzt überall“ (`data-hotkey-note`), Kombinationen und F-Tasten ohne; Pos1 kommt in der Seite im Vordergrund nicht an, eine freie Taste schon; Ende, das ein anderes Programm hat (`hotkeys::occupy`), steht als „Von einer anderen App belegt“ da, wieder frei löst es aus; ein Zeichen per Unicode-Eingabe (VK_PACKET, keine Taste) → `invalid` mit Rückmeldung unter dem Kürzel, die Aufnahme läuft weiter; Esc bricht ab, Rücktaste entfernt, zweiter Klick beendet; Fokus weg oder Fenster zu beendet die Aufnahme; Druck (Hook-Kürzel) löst aus, während die Einstellungen vorn sind. Jede Taste mit Zahl der Hook-Aufrufe im Log. Ausführen ist durch eine Liste ersetzt, nimmt nie auf. Bilder `kuerzel-*.png` (auch dunkel) |
 | `overlay` | das echte Auswahl-Overlay mit simulierter Maus/Tastatur: Ziehen, Umschalt-Quadrat, Esc, Eingabe, Leertaste + Fensterklick; per Link geöffnet zählen Eingabe und Ziehen erst nach der Schutzzeit, eine beim Erscheinen schon gehaltene Eingabetaste nimmt nichts auf — nur auf Rechnern ohne Nutzer (CI) |
 | `clipboard` | echte Zwischenablage: Bild verzögert anbieten (PNG/JPEG) und zurücklesen; privates Kopieren (nach der Aufnahme) vom Verlauf/Cloud ausgeschlossen und trotzdem einfügbar; die neue Fassung einer Aufnahme ersetzt ihr Bild (bleibt privat), Inhalt eines anderen Programms und späterer eigener Text bleiben unberührt; `flush` liefert angekündigte Bilder vor dem Beenden aus; die Auflösung kommt mit: im eigenen Bild, für ein fremdes Programm (PowerShell liest 144 dpi) und aus einem fremden PNG bzw. einer Bilddatei — nur für die CI |
-| `cards` | Karten mit der echten Maus: die Fläche öffnet, jeder Knopf tut nur das Seine, in beiden Spalten; fehlt die Datei, sagt Knips das statt „Kopiert“; Kopieren aus dem Verlauf; „Alle schließen“ — nur für die CI |
+| `cards` | Karten mit der echten Maus: die Fläche öffnet, jeder Knopf tut nur das Seine, in beiden Spalten; fehlt die Datei, sagt Knips das statt „Kopiert“; Kopieren aus dem Verlauf; „Alle schließen“; der Hinweis „Video wird gespeichert …“ steht nur, wenn es länger als eine Sekunde dauert, und bis es fertig ist (`Hud::waiting`) — nur für die CI |
 | `screens` | Wechsel der Auflösung und der Skalierung bei laufendem Knips (stellt den Bildschirm um und danach zurück): Karten rücken nach, ein Pin kommt zurück, ein offenes Overlay bricht ab, ein Scroll-Screenshot ist gespeichert, „Letzter Bereich“ sagt, wenn es ihn nicht mehr gibt; Vollbild-Aufnahme läuft weiter, eine Bereichs-Aufnahme endet mit Meldung und ist gespeichert; ein 701 × 501 großer Bereich ist im Video Punkt für Punkt der Bildschirm; bei 150 % und 125 % Karten, Klicks, Editor, Aufnahme und Video. Bilder `karten-*.png`, `editor-150.png`, `menu-150.png` — nur für die CI |
 | `soak` | Dauerlauf: Aufnahmen, Auswahl, Texterkennung, Pins, Menü, Einstellungen, Verlauf, Editoren, Scroll-Screenshots und Videos laufen je oft hintereinander. Handles, Zeichenobjekte, Threads und Speicher (auch der von WebView2) dürfen in der zweiten Hälfte nicht weiter wachsen; alle Werte stehen im Log — nur für die CI |
 | `telemetry` | Nutzungsstatistik gegen einen lokalen Server (127.0.0.1): in Sandbox/CI aus, ohne Zustimmung nichts, Zustimmung → Ereignisse → Senden (Nutzlast, Erlaubt-Liste, Deckel 10000) → Zähler zurückgesetzt, Fehler behält Zähler, Widerruf löscht Kennung + Zähler; Nutzlast als `telemetry-payload.json` |
@@ -117,9 +117,14 @@ Alle zusammen: `scripts/selftest.ps1` (macht die CI). Nur einige in der CI, ohne
 | `storage` | Umzug aus dem Installationsordner (bis 1.0.0) an den Ort der App-Kennung, Zwischendateien (Start: alles, regelmäßig: nur Altes, Pins bleiben), Video-Vorschaubilder gehen mit Löschen/„Originale löschen“, Ablauf nach der Frist (geöffnete bleiben), Papierkorb-Erkennung (lokal ja, `\\localhost\C$` nein); in der CI der Druck-Tasten-Vermerk in `HKCU\Software\Knips` |
 | `safety` | Es geht nichts verloren (ohne Fenster, läuft auch in der Attrappe): Ablageordner weg → `Bilder\Knips` mit Hinweis, beide weg → Aufnahme bleibt in Knips unter ihrem Namen, wird einmal erklärt, verfällt nicht und kommt von selbst in den Ordner, sobald er wieder da ist (die zensierte Fassung, nicht das Original); Ordner verschwindet vor dem Speichern im Editor; Absturz mittendrin (Eintrag ohne Datei, Original ohne oder mit zerrissenem Eintrag, halb gelöscht, abgelaufen, schon bearbeitet → bleibt unberührt); Löschen, während die Datei noch ausweicht; unlesbare Einstellungen; eine Aufnahme steht nie in der Liste, bevor ihr Schreiben angemeldet ist (zwölf große Bilder nacheinander, ein zweiter Thread fragt laufend nach); Originale bleiben nur kurz im Speicher. Unter Windows dazu Videos, Ablage auf einem zweiten Laufwerk, eine Datei, die ein anderes Programm festhält (Fehler, alte Fassung bleibt; kurz festgehalten → klappt trotzdem) und die Videogrößen, die der H.264-Encoder annehmen muss, auch von sehr kleinen Bereichen |
 | `quit` | Beenden und Herunterfahren (echte Fenster und Maus, beendet nicht wirklich: `quit::TEST_LEFT`): Bild-Editor mit frischem Zensurbalken speichert und schließt sich, Video-Editor fragt (Abbrechen → Knips läuft weiter, Speichern, Verwerfen), laufende Aufnahme und Scroll-Screenshot werden abgeschlossen, festgehaltene Datei → Meldung, Knips und Editor bleiben offen; dasselbe über `WM_QUERYENDSESSION` (`session::test::query`) mit Zeiten und Grund; Abschluss im letzten Moment und Rettung beim nächsten Start; Platte fast voll vor und während einer Aufnahme; kleine Bereiche (zu schmale lehnt Knips ab, 400 × 20 wird ein Video). Bild `beenden-rueckfrage-video.png` |
+| `crash` | Absturz mitten in einer Aufnahme: Ein zweiter Prozess nimmt Bild und Ton auf und wird nach zehn Sekunden beendet wie im Task-Manager, erst mit Bewegung, dann steht das Bild. Der nächste Start macht daraus ein gewöhnliches Video, es fehlen höchstens anderthalb Sekunden; der Ton passt zum Bild, auch eine Änderung kurz vor dem Ende ist zu sehen, und es lässt sich bearbeiten. Steht nur ein Teil auf der Platte (abgeschnitten, dahinter Nullen), wird auch der Rest ein Video. Hält ein anderes Programm die Datei fest, bleibt sie liegen und wird später gerettet |
 | `audio` | Ton im Video mit erzeugten Tönen (nur Windows): Mikrofon und Computerton gemischt in einer Spur, auf 5 ms am Bild, auch im gekürzten Export und wenn der Hardware-Encoder nach drei Bildern aufgibt; nur Mikrofon, nur Computerton, keins von beidem; Symbole in der Leiste (`leiste-ton.png`), Hinweis und Erklärung ohne Mikrofon; mit Soundkarte auch verweigerter Mikrofonzugriff |
-| `sound` | Ton von echten Geräten, ohne Fenster — nur in der CI: `scripts/sound-card.ps1` richtet eine virtuelle Soundkarte ein, ein zweiter Prozess (`--selftest ton`) spielt einen Dauerton und zu jeder vollen Sekunde der Systemuhr einen Schlag. „Alles außer Knips“, das Ausgabegerät (Weg unter Windows 10) und das Mikrofon: richtiger Ton, keine Aussetzer oder Sprünge, Ton endet mit dem Bild, Schläge zur richtigen Zeit im Video. Eigener Prozess, weil Windows sich ein Nein fürs Mikrofon bis zum Programmende merkt |
+| `sound` | Ton von echten Geräten, ohne Fenster (stockt die virtuelle Soundkarte selbst, gibt es je Weg einen zweiten Versuch) — nur in der CI: `scripts/sound-card.ps1` richtet eine virtuelle Soundkarte ein, ein zweiter Prozess (`--selftest ton`) spielt einen Dauerton und zu jeder vollen Sekunde der Systemuhr einen Schlag. „Alles außer Knips“, das Ausgabegerät (Weg unter Windows 10) und das Mikrofon: richtiger Ton, keine Aussetzer oder Sprünge, Ton endet mit dem Bild, Schläge zur richtigen Zeit im Video. Eigener Prozess, weil Windows sich ein Nein fürs Mikrofon bis zum Programmende merkt |
 | `monitors` | Zweiter Bildschirm mit eigener Skalierung und HDR — nur in der CI, `scripts/second-screen.ps1` richtet einen virtuellen ein: erst rechts (1080p, 150 %), dann links oberhalb mit negativen Koordinaten (1440p, 125 %), dann hochkant (1440 × 2560, um 90° gedreht). Karten, Editor, Einblendung, Menü, Pins und Einstellungen dort in richtiger Größe und scharf, auch nach dem Ziehen auf den anderen; Bereich, Fenster, ganzer Bildschirm, „Letzter Bereich“, Scroll-Screenshot und Videos zeigen Punkt für Punkt, was dort steht. Bei 175 % passen alle Fenster (`klein-*.png`). Mit HDR stimmen alle Farben, auch wenn es während einer Aufnahme aus- und angeht. Abgesteckt: Aufnahme endet und ist gespeichert, Karten und Pins kommen auf den anderen, „Letzter Bereich“ fragt neu; wieder angesteckt geht alles weiter |
+
+Mit einem `+` dahinter läuft ein Test im Ordner `Jürgen O'Groß & Söhne [1] #2 100%20 日本`: Umlaute, Leerzeichen und Zeichen, die in
+Adressen und Mustern etwas bedeuten. Der Benutzer auf den Rechnern von GitHub heißt schlicht `runneradmin`, auf echten steht so etwas im
+Pfad. Immer dabei sind `output+`, `import+`, `video+`, `storage+`, `safety+`, `crash+` und `cards+`.
 
 Aktualisierung von Ende zu Ende: `scripts/update-test.ps1` (nur CI, installiert wirklich; Schritt „Aktualisierung
 (Ende zu Ende)“ in `windows.yml`, einzeln mit `-f selbsttests=update`).
@@ -299,8 +304,8 @@ HTTPS, keine HTTP-Ausnahme, Installer passiv, Schlüssel im Minisign-Format). Re
   wie oben. Nur wenn sonst etwas verloren ginge (Rückfrage im Video-Editor, Export läuft), hält es das Herunterfahren auf und
   nennt den Grund in der Übersicht von Windows (`ShutdownBlockReasonCreate`).
 - **Im letzten Moment** (`RunEvent::Exit`, auch wenn Windows Knips trotzdem beendet): Die Datei einer laufenden Aufnahme
-  bekommt ihren Abschluss, ohne den sie nicht lesbar wäre, und ein angekündigtes Bild kommt in die Zwischenablage. Den Rest
-  legt der nächste Start ab (`recording::rescue_interrupted`, `Store::recover`).
+  bekommt ihren Abschluss, und ein angekündigtes Bild kommt in die Zwischenablage. Den Rest legt der nächste Start ab
+  (`recording::rescue_interrupted`, `Store::recover`).
 
 ## Bildschirmaufnahme: Grenzen und Fehler
 
@@ -320,8 +325,22 @@ HTTPS, keine HTTP-Ausnahme, Installer passiv, Schlüssel im Minisign-Format). Re
   Aufnahme ohne Zutun (Bildschirm abgesteckt, Encoder-Fehler, Platte), sagt eine Meldung, warum.
 - **Encoder kommt nicht mit:** Der Sink Writer sammelt unbegrenzt, was der Encoder nicht schafft; bei 4K wären das Gigabytes.
   Ab einem Rückstau (`pure::max_backlog`) lässt der Recorder deshalb Bilder aus, der Export wartet.
-- **Unterbrochen:** Eine Aufnahme ohne Abschluss (Absturz, Stromausfall) ist unter Windows nicht lesbar. Sie bleibt nicht
-  als Rest liegen; abgeschlossene, aber noch nicht abgelegte holt der nächste Start.
+- **Unterbrochen** (Absturz, Stromausfall): Der nächste Start legt die Aufnahme ab, es fehlen höchstens anderthalb Sekunden. Dafür
+  steht sie beim Schreiben in Stücken auf der Platte (fragmentiertes MP4, `MFTranscodeContainerType_FMPEG4`). Ein gewöhnliches MP4
+  hätte sein Verzeichnis erst am Ende und wäre ohne nicht lesbar.
+  - **Umbau:** Fertig wird immer ein gewöhnliches Video daraus, beim Stopp wie nach einem Absturz (`media::settle` →
+    `knips_core::mp4::flatten`). Bild und Ton bleiben, wo sie sind: Ein neues Verzeichnis kommt ans Ende, die alten Köpfe werden zu
+    leeren Kästen. Das dauert auch bei Gigabytes nur Millisekunden. Liest Windows das Ergebnis nicht richtig, geht alles zurück.
+  - **Wenn sich nichts bewegt:** Windows schließt ein Stück erst ab, wenn ein Bild kommt, und nimmt je Stück nur 0,32 s Ton mit. Im
+    Stillstand blieb der Ton dadurch immer weiter zurück (gemessen 25.12.2026: nach 10 s Aufnahme 7,5 s Bild, 5,9 s Ton). Ohne Bild
+    meldet der Schreiber deshalb alle 0,25 s eine Lücke (`IMFSinkWriter::SendStreamTick`, `writer::QUIET`), damit kamen 13,7 von 13,9 s
+    Ton an. Ein stehendes Bild kommt außerdem jede Sekunde noch einmal ins Video (`recorder::BEAT`), denn geschrieben wird ein Bild
+    erst mit dem nächsten. Mehr Bilder oder `MF_MPEG4SINK_MIN_FRAGMENT_DURATION` allein genügten nicht.
+  - **Selbstprüfung:** Den Encoder bringt meist der Grafiktreiber mit. `media::pieces_available` schreibt deshalb nach dem Start ein
+    winziges Video in Stücken und liest es zurück. Geht das schief, entstehen Aufnahmen auf diesem Rechner gleich als gewöhnliche
+    Videos.
+  - **Nicht zu retten** ist eine Aufnahme, solange ein anderes Programm die Datei festhält oder die Platte voll ist. Sie bleibt dann in
+    `%TEMP%\Knips` liegen, und Knips versucht es alle 6 h wieder (`app::housekeeping`).
 
 ## Ton in Bildschirmvideos
 
@@ -462,7 +481,7 @@ Bis 1.0.0 lagen die Originale im Installationsordner und die Einstellungen in `%
   (`app::housekeeping`, offene Editoren ausgenommen). Dateien im Ablageordner bleiben.
 - **Zwischendateien** `%TEMP%\Knips` (unzensierte Video-Einzelbilder `video-thumbs\<id>-<rev>-<i>.jpg`,
   laufende Aufnahmen/Exporte, Pins): beim Start ganz geleert, alle 6 h, was einen Tag unverändert ist
-  (Pins und offene Video-Editoren ausgenommen). Ältere Vorschaubilder einer Aufnahme fallen beim Erzeugen
+  (Pins und offene Video-Editoren ausgenommen). Unterbrochene Aufnahmen bleiben, bis sie gerettet sind. Ältere Vorschaubilder einer Aufnahme fallen beim Erzeugen
   neuer weg; Löschen und „Originale löschen“ nehmen sie mit.
 - **Speichern:** Fehler bleiben nicht stumm. Der Editor wartet, bis die Datei im Ablageordner ersetzt
   ist (`store::Written`); sonst Dialog „Nicht gespeichert“ (Grund; die Datei hat noch den alten Stand),
@@ -512,7 +531,8 @@ Bis 1.0.0 lagen die Originale im Installationsordner und die Einstellungen in `%
   Standbild entsteht (`STILLS`), sind alle Fenster ausgeschlossen, auch eines, das genau dann erscheint.
 - **WebView2:** Alle Fenster laufen InPrivate (`wm::Spec::incognito`) — Originale, Vorschaubilder und
   Videos, die über das Asset-Protokoll geladen werden (Tauri schickt kein `Cache-Control`), landen nicht
-  im Festplatten-Cache von `EBWebView`. Folge: `localStorage` gilt nur bis zum Beenden.
+  im Festplatten-Cache von `EBWebView`. In der CI landete auch ohne InPrivate nichts davon im Cache;
+  InPrivate bleibt als Absicherung. Folge: `localStorage` gilt nur bis zum Beenden.
 - **Text kopieren:** immer Texterkennung auf der gerenderten Fassung — Karte: die gespeicherte Datei, Editor: das Bild,
   wie es gerade aussieht (`editor_copy_text`, mit Zuschnitt und Zensur). Was verdeckt oder weggeschnitten ist, sieht die
   Texterkennung nicht. Bis 1.0.2 filterte der Editor stattdessen die Zeilen des Originals nach der Lage der Balken.
@@ -525,56 +545,22 @@ Bis 1.0.0 lagen die Originale im Installationsordner und die Einstellungen in `%
 
 ## Stand
 
-Gebaut 12.10.2026 (Kern, Windows-Schicht, App, alle Fenster). Auf dem Mac geprüft: Kern-Tests,
-Oberfläche im Browser gegen die Mac-Referenzbilder, Ablage-Selbsttest mit Attrappe, Windows-Cross-Check.
-**Auf echtem Windows (CI, 13.10.2026): alle 13 Selbsttests grün**, Installer baut — inkl. echter Kürzel
-über simulierte Tastendrücke (Druck, Win-Kombination), echter Zwischenablage und des interaktiven
-Auswahl-Overlays mit simulierter Maus. Fenster-Bilder aus der CI gegen die Mac-Referenzen durchgesehen.
-CI 20.10.2026 (Version 1.0.0): alle 15 Selbsttests grün, auch `links` (Rückfrage per Link) und alle Fenster
-unter der neuen CSP (Editor, Video-Editor, Verlauf, Karten laden Bilder/Videos über das Asset-Protokoll).
-CI 20.10.2026 (Medien/Verträglichkeit): alle 17 Selbsttests grün, neu `nomedia` und `oldwin`; die knips.exe aus
-dem Installer lädt mfplat/mfreadwrite/mf nur verzögert (`llvm-readobj --coff-imports`: nur unter `DelayImport`);
-Aufnahme mit bewegter Maus wirksam 30 fps (vorher als 2,4 fps exportiert), VFR-Testvideo Ø 8,9 → Export 30 fps.
-Nicht in der CI prüfbar: echte N-Edition, echtes Windows vor 2004, Mikrofon ohne Freigabe.
-CI 20.10.2026 abends: alle 15 grün mit Capabilities je Fenster (alle Fenster-Bilder vollständig), Links genau
-einmal (zweiter Start und Erststart), gehärteter Rückfrage und Layout-Prüfung (deutsch/US) in `hotkeys`.
-CI 20.10.2026 (Daten/Datenschutz): alle 16 Selbsttests grün, neu `storage`; Auto-Zensur auf hohem Bild
-(1400×5965) 24 statt 9 Funde, auf breitem (6011×880) 16 statt 1; „Text kopieren“ Seite = Rust in allen
-Fällen; blockierte Datei → „Zugriff verweigert“ statt stillem Erfolg; Druck-Tasten-Vermerk in der Registry.
-WebView2-Cache geprüft: Auch ohne InPrivate landeten per Asset-Protokoll geladenes Bild und Video (Range)
-nicht im Cache — InPrivate bleibt als Absicherung. `scripts/uninstall-test.ps1` läuft erst, wenn der
-Workflow es aufruft; den stillen Deinstaller mit Hook (`/S`) prüft bereits `scripts/test-install.ps1`.
-Noch am Gerät zu testen: Tastendrücke auf echter Tastatur (Hook neben anderen Tools), Mikrofon,
-Ziehen aus den Karten in andere Apps, Einfügen in fremde Apps, mehrere Monitore mit gemischter Skalierung.
-CI 21.10.2026 (Bildschirmübertragung, erstes Standbild): neu `firstshot` und `sharing`. Auf dem Runner (ohne
-Grafikkarte) war das erste Standbild eines frischen Prozesses nie schwarz (8/8 Farbbalken, `LastPresentTime` ≠ 0,
-auch 0 von 12 frischen Sitzungen bei bewegtem Zeiger), das Overlay erschien ohne schwarzes Bild — gemeldetes
-„beim ersten Mal schwarz“ ließ sich dort nicht nachstellen; abgesichert sind die beiden Stellen, an denen ein
-erstes Bild leer sein kann (Desktop Duplication, Overlay, siehe „Windows-Eigenheiten“), die leere erste Meldung
-simuliert. Bildschirmbild wie Discord/OBS zeigt jetzt die Knips-Fenster, eigene Standbilder nicht.
-Noch am Gerät zu testen: Discord/Teams/OBS mit und ohne „In Bildschirmübertragungen verbergen“, erstes Standbild
-nach dem Start auf echter Grafikkarte (HDR, mehrere Monitore).
-CI 22.10.2026 (einzelne Tasten als Kürzel): alle 21 Selbsttests grün. „A“, Umschalt+A, Pos1, Ende, Entf und F8 lösen
-über `RegisterHotKey` aus, Pos1 kommt in der Seite im Vordergrund nicht an (eine freie Taste schon), ein von einem
-anderen Programm belegtes Ende steht als „belegt“ da und löst nichts aus, ein belegtes Strg+Alt+F10 übernimmt der Hook.
-Noch am Gerät zu testen: Einzeltasten neben Tools, die dieselbe Taste registrieren (AutoHotkey, Hersteller-Tools).
+Fertig und auf echtem Windows geprüft, zuletzt am 25.12.2026 mit Version 1.1.0. Die Rechner von GitHub sind Windows Server 2025,
+Build 26100 wie Windows 11 24H2, ohne Grafikkarte. Dort laufen alle Selbsttests, dazu Installation, Deinstallation und eine
+Aktualisierung von Ende zu Ende mit echten Installern. Auf dem Mac laufen die Kern-Tests, die Oberfläche im Browser, die
+Ablage-Tests mit der Attrappe und der Windows-Cross-Check.
 
-CI 22.10.2026 (automatische Aktualisierung): alle 22 Selbsttests grün, neu `update`; Ende-zu-Ende 0.0.1 → 0.0.2 mit
-echten Installern grün (Neustart-Weg: Knips läuft danach wieder als 0.0.2; Beenden-Weg ohne Neustart; Einstellungen,
-Ablage, Druck-Taste erhalten; Zwischenspeicher nach Neustart ohne Download), Gegenproben verworfen (veränderter
-Installer, fremder Schlüssel, Version passt nicht zur Signatur, gleiche/ältere Version, Einstellung aus, ohne
-Testkanal); Job `signatur`: `latest.json` über den Authenticode-signierten Installer erzeugt und geprüft.
-Noch offen: ein echtes Update von GitHub (erst zwischen zwei veröffentlichten Versionen mit Updater möglich),
-Proxy- und Firmennetze.
+**Nur am Gerät prüfbar:**
 
-CI 25.12.2026 (Links, Zwischenablage, Warten auf die Zensur wie auf dem Mac): alle 22 Selbsttests grün. Rückfrage ohne
-Schalter, Absender, Quelle „Link“, Text erst nach Rückfrage; die zensierte Fassung ersetzt das Original in der Zwischenablage.
-CI 25.12.2026 (Beenden, Herunterfahren, Rettung): 23 von 24 Selbsttests grün, `quit` auf Anhieb. `safety` fand, dass der
-H.264-Encoder von Windows Videos unter 48 Pixeln je Kante ablehnt: Aufnahmen flacher Bereiche begannen nie (behoben).
-CI 25.12.2026 (Bilder und Videos in der richtigen Größe, Bildschirmwechsel): 25 von 27 Selbsttests grün, `safety`, `quit` und
-`import` dabei. `cards` und `screens` liefen zum ersten Mal und fanden drei Fehler (behoben): „Kopiert“ lag 1,1 s über der Karte und
-schluckte Klicks auf ihre Knöpfe; Karten einer Aufnahme, die ein Bildschirmwechsel beendet hatte, lagen nach den alten Maßen; Videos,
-deren Kanten keine Vielfachen von 16 sind, kamen gestaucht aus dem Export.
+- **Grafikkarte:** Hardware-Encoder für H.264 und HEVC (abgesichert durch die Selbstprüfung nach dem Start), das erste
+  Standbild nach dem Start, ein echter HDR-Bildschirm.
+- **Tastatur:** Kürzel neben Programmen, die dieselben Tasten wollen (AutoHotkey, Tools der Hersteller).
+- **Andere Programme:** Ziehen aus den Karten und Einfügen in Word, Outlook, Discord oder den Browser. Übertragungen in Teams,
+  Discord und OBS mit und ohne „In Bildschirmübertragungen verbergen“.
+- **Ton:** Bluetooth-Kopfhörer, ein echtes Mikrofon, die Gegenseite in einem echten Videocall.
+- **Andere Windows-Fassungen:** Windows 10, eine echte N-Edition, Windows auf ARM. Windows 10 vor 2004 und die N-Edition sind in
+  den Selbsttests nur simuliert.
+- **Aktualisierung** von einem veröffentlichten Release zum nächsten, auch über Proxys und in Firmennetzen.
 
 ## Windows-Ausgaben und ältere Versionen
 
@@ -587,8 +573,8 @@ deren Kanten keine Vielfachen von 16 sind, kamen gestaucht aus dem Export.
 - **HEVC** wird nur angeboten (`hevcAvailable`), wenn ein kurzes Testvideo sich schreiben **und** lesen lässt —
   Grafiktreiber bringen oft nur den Encoder mit, ohne „HEVC-Videoerweiterung“ wäre die Aufnahme unlesbar.
   Lässt sich eine Aufnahme trotzdem nicht übernehmen, landet sie unbearbeitet im Ablageordner (Meldung nennt den Pfad).
-- **Variable Bildrate:** Aufnahmen schreiben nur Bilder bei Änderungen; die MP4-Angabe ist der Durchschnitt
-  (CI: 30 fps eingestellt → 2,4 fps). `probe` liefert deshalb die wirksame Rate aus den Bildabständen
+- **Variable Bildrate:** Aufnahmen schreiben nur Bilder bei Änderungen, sonst jede Sekunde eines; die MP4-Angabe ist der
+  Durchschnitt (CI: 30 fps eingestellt → 2,4 fps). `probe` liefert deshalb die wirksame Rate aus den Bildabständen
   (`pure::effective_fps`), der Export nimmt sie (unter 24 → 30) und wiederholt stehende Bilder zeitgenau.
 - **Vor Windows 10 2004 (Build 19041):** `WDA_EXCLUDEFROMCAPTURE` wirkt wie `WDA_MONITOR` (Fenster schwarz,
   beim Aufnahmerahmen das ganze Video) → wird nie gesetzt (`capture::exclusion_supported`); stattdessen verhüllt
@@ -649,11 +635,15 @@ deren Kanten keine Vielfachen von 16 sind, kamen gestaucht aus dem Export.
   Textur ist dann direkt nach `DuplicateOutput` noch leer, also schwarz. `capture::dda_still` nimmt nur Meldungen
   mit Desktop-Bild (`DdaFrame::has_image`, auch `Dda::grab` für Scroll-Screenshots), wartet höchstens 300 ms und
   nimmt sonst Graphics Capture; ein ganz schwarzes Bild (`Brightness::is_blank`) gilt nur, wenn auch Graphics
-  Capture nichts anderes zeigt. `capture::freeze_notes` hält fest, was geschah (Selbsttest `firstshot`).
+  Capture nichts anderes zeigt. `capture::freeze_notes` hält fest, was geschah (Selbsttest `firstshot`). Auf den Rechnern von
+  GitHub kam die leere erste Meldung nie vor (0 von 12 frischen Sitzungen, auch bei bewegtem Zeiger), der Test simuliert sie.
 - `SetWindowDisplayAffinity(WDA_NONE)` auf ein verborgenes Web-Fenster (vorgewärmtes Menü, Leisten) lässt es manchmal als weiße
   Fläche oben links im Bildschirmbild erscheinen, für alle, die gerade zusehen (CI, Selbsttest `sharing`, etwa in jedem vierten
   Lauf). `capture::exclude_from_capture` hebt den Ausschluss deshalb nur bei sichtbaren Fenstern auf und setzt den Wert nur, wenn er
   sich ändert.
+- Dass ein Fenster den Fokus verloren hat, meldet WebView2 aus einem anderen Prozess, also verspätet. Schloss jemand das Menü und
+  öffnete es gleich wieder, kam die Meldung vom ersten Mal erst jetzt an, und das Menü ging sofort zu (CI, Selbsttest
+  `soak`). `menu::close_if_left` fragt deshalb Windows, welches Fenster wirklich vorn ist.
 - Auswahl-Overlay: Was in ein noch nie gezeigtes Fenster gezeichnet wird, kann verloren gehen, und bis zum ersten
   `WM_PAINT` wäre es schwarz. `create_overlay` zeigt die Fenster deshalb verhüllt (`DWMWA_CLOAK`), zeichnet das
   erste Bild und enthüllt sie dann.

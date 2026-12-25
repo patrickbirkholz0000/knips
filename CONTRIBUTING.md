@@ -37,6 +37,8 @@ sonst ad hoc. Ad hoc signiert musst du die Bildschirmaufnahme nach jedem Build n
 Eigene Builds (`build.sh`, `install.sh`) enthalten Selbsttests, die ohne Bildschirmübernahme laufen:
 
 ```
+scripts/selftest.sh                       # alle Tests ohne Fenster, gleichzeitig (etwa 15 s)
+scripts/selftest.sh output safety         # nur diese
 build/Knips.app/Contents/MacOS/Knips --selftest <test> <ordner>
 ```
 
@@ -55,9 +57,13 @@ und fasst die echte Zwischenablage nicht an (Prüfungen der Zwischenablage nutze
 | `telemetry` | Nutzungsstatistik gegen einen lokalen Server |
 | `update` | Automatische Updates: Sperren, Zeitplan, Info.plist, Sparkle im Bundle. Ende zu Ende mit zwei Builds, lokalem Feed und Wegwerf-Schlüssel: `scripts/update-test.sh` |
 | `output` | Ausgabe 1×, PNG/JPEG, Rahmen, Speichern, „Text kopieren“ ohne Zensiertes und Weggeschnittenes, Zwischenablage nach dem Zensieren |
+| `import` | Fremde Bilder öffnen, kaputte und verschwundene Dateien |
+| `safety`, `robust` | Nichts geht unzensiert hinaus, nichts geht verloren: Abbruch, Absturz, volle Platte, Beenden |
+| `placement`, `chrome` | Fenster auf kleinen Bildschirmen, schwebende Leisten |
 | `video`, `track` | Video-Zensur, Kürzen, MP4/GIF-Export, mitlaufende Balken |
+| `audiomix` | Ton in Bildschirmvideos: Mischen, Gleichlauf, Pegel |
 | `stitch` | Scroll-Screenshot pixelgenau gegen das Original |
-| `perf`, `record-bench` | Zeiten und Video-Varianten |
+| `perf`, `ocr-bench`, `record-bench` | Zeiten und Video-Varianten |
 | `capture`, `record 3` | echte Aufnahme, gibt nur Maße und Dauer aus |
 
 Eine Test-Instanz mit eigener Ablage startet `KNIPS_TEST_DIR=<ordner> build/Knips.app/Contents/MacOS/Knips &`;
@@ -76,8 +82,9 @@ cargo build --release -p knips --features dev,custom-protocol     # mit Selbstte
 .\scripts\selftest.ps1 -Exe target\release\knips.exe -Out shots   # alle Selbsttests
 ```
 
-`selftest.ps1` führt auch `overlay`, `hotkeys` und `clipboard` aus, die Maus, Tastatur und Zwischenablage
-benutzen. Auf dem eigenen Rechner einzelne Tests mit `-Tests detect,output,render` wählen.
+Viele dieser Tests übernehmen Maus, Tastatur und Zwischenablage, stellen die Auflösung um oder spielen Töne ab.
+Sie sind für die CI gedacht. Auf dem eigenen Rechner nur die nehmen, die nichts davon tun, mit
+`-Tests detect,output,import,selection,render,video,track,storage,safety`.
 
 Auf dem Mac lässt sich die Oberfläche mit Attrappen statt Windows-Teilen entwickeln:
 
@@ -97,8 +104,8 @@ Hand starten. Ergebnisse liegen im Artefakt „knips-windows“.
 - Die Windows-Fassung folgt der Mac-App. Ändert sich Verhalten nur auf einer Plattform, schreib dazu,
   ob die andere nachziehen sollte.
 - Bei Änderungen an der Oberfläche bitte einen Screenshot anhängen.
-- Knips baut keine Netzwerkverbindungen auf außer der freiwilligen Statistik und, unter Windows, der Suche nach
-  Updates bei GitHub (`latest.json`, ohne Kennung). Neue Statistik-Ereignisse nur zusammen mit der Liste unter
+- Knips baut keine Netzwerkverbindungen auf außer der freiwilligen Statistik und der Suche nach Updates bei
+  GitHub (`appcast.xml` auf dem Mac, `latest.json` unter Windows, ohne Kennung). Neue Statistik-Ereignisse nur zusammen mit der Liste unter
   [Datenschutz](README.md#datenschutz) und der Server-Allowlist ändern.
 
 ## Commits

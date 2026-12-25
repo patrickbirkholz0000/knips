@@ -24,6 +24,10 @@ Die Oberfläche ist auf Deutsch. [English version below](#english).
   Klick-Hervorhebung und Mikrofon macOS 15.
 - Das Video nimmt auch den Computerton auf, etwa die Gegenseite in einem Videocall (abschaltbar). Mit
   Mikrofon landen beide in einer Tonspur.
+- Stürzt der Rechner mitten in einer Aufnahme ab, legt Knips sie beim nächsten Start ab. Es fehlen höchstens die
+  letzten Sekunden.
+- Mehrere Bildschirme, auch hochkant und mit verschiedener Skalierung. Unter Windows stimmen die Farben auch
+  mit HDR.
 - Bild aus der Zwischenablage als schwebendes Fenster anpinnen, Bilddateien im Editor öffnen.
 
 **Nach der Aufnahme**
@@ -53,7 +57,7 @@ Die Oberfläche ist auf Deutsch. [English version below](#english).
 
 - Gespeichert und geteilt wird immer die gerenderte, also bereits zensierte Fassung. Kopieren und
   Herausziehen geben nie das Original weiter. Liegt eine Aufnahme noch in der Zwischenablage, wenn du sie
-  im Editor zensierst und speicherst, ersetzt Knips sie dort durch die zensierte Fassung (macOS).
+  im Editor zensierst und speicherst, ersetzt Knips sie dort durch die zensierte Fassung.
 - Das Original bleibt mit dem Bearbeitungsstand getrennt erhalten (Standard: 30 Tage), damit sich eine
   Zensur später noch ändern lässt.
 - PNG oder JPEG. Standard ist „Automatisch“: auf Retina-Bildschirmen (unter Windows über 100 % Skalierung) die volle
@@ -160,9 +164,9 @@ Bildschirm, Esc bricht ab, ⇧ bzw. Umschalt zieht ein Quadrat.
 **Im Editor:** V Auswählen, A Pfeil, R Rechteck, O Ellipse, L Linie, T Text, N Nummerierung,
 H Markieren, X Zensieren, C Zuschneiden. Zoom mit ⌘+ / ⌘− / ⌘0 / ⌘1 (Windows: Strg).
 
-**Links (macOS):** `knips://area`, `window`, `fullscreen`, `last`, `record`, `text`, `scroll`, `pin`, `menu`,
-`history` und `settings`, zum Beispiel für Raycast, Stream Deck oder Kurzbefehle. Solche Links kann jede App
-und jede Webseite öffnen. Deshalb fragt Knips vor `fullscreen`, `last` und `record` immer nach und nennt die
+**Links:** `knips://area`, `window`, `fullscreen`, `last`, `record`, `text`, `scroll`, `pin`, `menu`,
+`history` und `settings`, zum Beispiel für Raycast, Stream Deck, Kurzbefehle oder AutoHotkey. Solche Links kann
+jede App und jede Webseite öffnen. Deshalb fragt Knips vor `fullscreen`, `last` und `record` immer nach und nennt die
 App, die den Link geöffnet hat. Abschalten lässt sich das nicht. Was per Link aufgenommen wird, landet nicht
 von selbst in der Zwischenablage; erkannter Text erst, wenn du in der Rückfrage zustimmst.
 
@@ -310,7 +314,9 @@ React (Windows 10 and 11). The user interface is in German.
 - Screen recording to MP4 (30 or 60 fps, countdown, cursor, click highlights, optional microphone;
   on the Mac, click highlights and microphone need macOS 15). Recordings also include the computer's
   audio, such as the other side of a video call (can be turned off); with the microphone on, both end up
-  in a single audio track.
+  in a single audio track. If the computer crashes while recording, Knips recovers the video on the next
+  start; at most the last few seconds are missing.
+- Several screens, including rotated ones and different scaling; on Windows, colours are right with HDR too.
 - Cards in the bottom-left corner to open, copy, pin, drag out or delete a capture; history window.
 - Image editor: arrow, rectangle, ellipse, line, text, numbering, highlighter, crop, zoom, background
   frame. Censoring with solid bars (default), pixelation or blur; click on text to cover the line.
@@ -364,8 +370,8 @@ Get the packages from [Releases](https://github.com/patrickbirkholz0000/knips/re
 Default shortcuts: area ⇧⌘4 / Print, window ⇧⌘2 / Alt+Print, full screen ⇧⌘3 / Ctrl+Print, start/stop
 recording ⇧⌘5 / Shift+Print. All shortcuts can be changed in the settings.
 
-On macOS, `knips://` links (area, window, fullscreen, last, record, text, scroll, pin, menu, history, settings) work
-with Raycast, Stream Deck or Shortcuts. Since any app or website can open them, `fullscreen`, `last` and `record`
+`knips://` links (area, window, fullscreen, last, record, text, scroll, pin, menu, history, settings) work
+with Raycast, Stream Deck, Shortcuts or AutoHotkey. Since any app or website can open them, `fullscreen`, `last` and `record`
 always ask first and name the app that opened the link; this cannot be turned off. Captures triggered by a link are
 never copied to the clipboard automatically, recognized text only after you confirm.
 

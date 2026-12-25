@@ -9,4 +9,9 @@ Farbreduktion auf höchstens 256 Farben für die Ausgabe „Automatisch“ (`Sup
 - Übernommen sind unverändert die Quelldateien der Bibliothek (`*.c`, `*.h`), die öffentliche Kopfdatei liegt in
   `include/`. Nicht übernommen: Beispiel, Tests, Anbindungen an andere Sprachen, Build-Dateien.
 
+Auf Intel rechnet die Bibliothek mit SSE, auf Apple Silicon ohne. Geprüft am 25.12.2026 auf einem x64-Rechner von GitHub mit
+erzeugten Bildern (Oberfläche mit Schriftkanten, Durchsicht, Rauschen wie in einem Foto, 4K-Vollbild): Mit und ohne SSE, mit gcc und
+clang und mit eingeschalteten Prüfungen (`assert`) kommt Bit für Bit dasselbe heraus. Auf Apple Silicon sind Farbzahl und Abstand
+zum Original dieselben.
+
 Eine neue Fassung nur bewusst übernehmen: Dateien ersetzen, Prüfsumme hier nachtragen, `--selftest output` laufen lassen.

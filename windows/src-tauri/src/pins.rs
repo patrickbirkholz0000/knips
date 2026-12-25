@@ -61,7 +61,7 @@ impl Pins {
         let x = (cx - pw / 2).clamp(m.work.x, m.work.right() - pw);
         let y = (cy - ph / 2).clamp(m.work.y, m.work.bottom() - ph);
         wm::place(&window, &m, size, (x, y));
-        let _ = window.show();
+        wm::show(&window);
         let _ = window.set_focus();
         Ok(())
     }

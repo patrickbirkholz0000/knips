@@ -3,7 +3,7 @@
 
 #[cfg(feature = "dev")]
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 use anyhow::Result;
 use knips_platform::{monitors, IRect, Monitor};
@@ -123,6 +123,8 @@ pub fn ensure(app: &AppHandle, spec: &Spec) -> Result<WebviewWindow> {
 // - Was zur Aufnahme selbst gehört (`CAPTURE_CHROME`, dazu Overlay und Rahmen im Plattform-Teil), ist immer
 //   ausgeschlossen.
 // - Einstellung „In Bildschirmübertragungen verbergen“ (`hide_from_screen_sharing`): alle Fenster immer aus.
+// - Verborgene Fenster bleiben nach einem Ausschluss ausgeschlossen, bis sie erscheinen (`show`): Windows zeigte sie sonst
+//   manchmal als weiße Fläche in Aufnahmen. Fenster deshalb immer über `show` bzw. `present` zeigen.
 // Vor Windows 10 2004 wirkt der Ausschluss nicht (`capture::exclusion_supported`); dann werden Fenster für ein
 // Standbild verhüllt, und in Videos können eigene Fenster erscheinen.
 
@@ -132,6 +134,10 @@ pub const CAPTURE_CHROME: [&str; 4] = [crate::hud::LABEL, crate::recording::CONT
 
 /// Laufende Video- bzw. Scroll-Aufnahme (Bits von `Session`): eigene Fenster sind so lange ausgeschlossen.
 static CAPTURE_SESSION: AtomicU8 = AtomicU8::new(0);
+
+/// Standbilder, die gerade entstehen: So lange sind alle Fenster ausgeschlossen, auch eins, das jetzt erst erscheint (die
+/// Karte der Aufnahme davor).
+static STILLS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
@@ -159,6 +165,9 @@ fn sandbox() -> bool {
 
 /// Soll das Fenster `label` gerade aus allen Aufnahmen ausgeschlossen sein?
 pub fn excluded_from_capture(label: &str) -> bool {
+    if STILLS.load(Ordering::SeqCst) != 0 {
+        return true;
+    }
     if sandbox() {
         return false;
     }
@@ -168,8 +177,14 @@ pub fn excluded_from_capture(label: &str) -> bool {
 
 /// Ausschluss eines Fensters nach den Regeln oben setzen.
 pub fn apply_capture_policy(window: &WebviewWindow) {
-    if let Some(h) = hwnd(window) {
-        knips_platform::capture::exclude_from_capture(h, excluded_from_capture(window.label()));
+    let Some(h) = hwnd(window) else { return };
+    // Ändert sich die Regel währenddessen auf einem anderen Thread, gilt die neue.
+    loop {
+        let exclude = excluded_from_capture(window.label());
+        knips_platform::capture::exclude_from_capture(h, exclude);
+        if excluded_from_capture(window.label()) == exclude {
+            return;
+        }
     }
 }
 
@@ -201,8 +216,12 @@ pub fn set_capture_session(who: Session, active: bool) {
     }
 }
 
-/// Eigene Fenster, die für ein Standbild verborgen wurden; lässt sie beim Drop wieder zu.
-pub struct StillConceal(Vec<(String, isize)>);
+/// Solange es lebt, fehlen alle Knips-Fenster in Standbildern.
+pub struct StillConceal {
+    app: Option<AppHandle>,
+    /// Vor Windows 10 2004: verhüllte Fenster.
+    cloaked: Vec<isize>,
+}
 
 impl StillConceal {
     /// Ab Windows 10 2004 sind die Fenster nur für Aufnahmen verborgen, auf dem Bildschirm unverändert — dann
@@ -215,28 +234,26 @@ impl StillConceal {
 
 impl Drop for StillConceal {
     fn drop(&mut self) {
-        if self.0.is_empty() {
-            return;
-        }
-        let handles: Vec<isize> = self.0.iter().map(|(_, h)| *h).collect();
-        knips_platform::capture::reveal_after_capture(&handles);
-        // Regeln erneut anwenden: Hat sich inzwischen etwas geändert (Einstellung, Aufnahme), gilt das.
-        for (label, h) in &self.0 {
-            if excluded_from_capture(label) {
-                knips_platform::capture::exclude_from_capture(*h, true);
-            }
+        STILLS.fetch_sub(1, Ordering::SeqCst);
+        knips_platform::capture::reveal_after_capture(&self.cloaked);
+        // Alle, auch Fenster, die währenddessen erst erschienen sind.
+        if let Some(app) = self.app.take() {
+            let all = app.clone();
+            let _ = app.run_on_main_thread(move || apply_capture_policy_all(&all));
         }
     }
 }
 
 /// Alle Knips-Fenster (Karten, Menü, Pins, Editor, Einstellungen …) für ein Standbild aus dem Bild nehmen —
-/// Knips' eigene Bilder zeigen nie Knips. Fenster, die ohnehin ausgeschlossen sind, bleiben unberührt.
+/// Knips' eigene Bilder zeigen nie Knips.
 pub fn conceal_for_still() -> StillConceal {
-    let Some(k) = crate::app::try_knips() else { return StillConceal(Vec::new()) };
-    let windows: Vec<(String, isize)> = k.app.webview_windows().into_iter().filter_map(|(label, w)| hwnd(&w).map(|h| (label, h))).collect();
-    let handles: Vec<isize> = windows.iter().map(|(_, h)| *h).collect();
-    let concealed = knips_platform::capture::conceal_for_capture(&handles);
-    StillConceal(windows.into_iter().filter(|(_, h)| concealed.contains(h)).collect())
+    STILLS.fetch_add(1, Ordering::SeqCst);
+    let mut conceal = StillConceal { app: crate::app::try_knips().map(|k| k.app.clone()), cloaked: Vec::new() };
+    if let Some(app) = &conceal.app {
+        let handles: Vec<isize> = app.webview_windows().values().filter_map(hwnd).collect();
+        conceal.cloaked = knips_platform::capture::conceal_for_capture(&handles);
+    }
+    conceal
 }
 
 pub fn hwnd(window: &WebviewWindow) -> Option<isize> {
@@ -300,10 +317,18 @@ pub fn open(app: &AppHandle, mut spec: Spec) -> Result<WebviewWindow> {
     Ok(window)
 }
 
+/// Fenster zeigen. In Aufnahmen anderer Apps darf es erst, wenn es zu sehen ist (`capture::exclude_from_capture`): deshalb auf dem
+/// Hauptthread, also nach dem Zeigen.
+pub fn show(window: &WebviewWindow) {
+    let _ = window.show();
+    let shown = window.clone();
+    let _ = window.run_on_main_thread(move || apply_capture_policy(&shown));
+}
+
 /// Normales Fenster zeigen und nach vorn holen.
 pub fn present(window: &WebviewWindow) {
     let _ = window.unminimize();
-    let _ = window.show();
+    show(window);
     let _ = window.set_focus();
     if let Some(h) = hwnd(window) {
         knips_platform::shell::activate(h);

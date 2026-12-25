@@ -223,10 +223,11 @@ fn check_imports() -> Result<()> {
     };
     println!("Importe ({}): {}", imports.normal.len(), imports.normal.join(", "));
     println!("Verzögert ({}): {}", imports.delayed.len(), imports.delayed.join(", "));
-    for dll in ["mfplat.dll", "mfreadwrite.dll", "mf.dll"] {
-        if imports.normal.iter().any(|d| d == dll) {
-            bail!("{dll} wird beim Start geladen — Knips startet ohne Media Feature Pack nicht");
-        }
+    // Alle Media-Foundation-DLLs heißen „mf…“. Welche neu dazukommt, gehört in `DELAY_LOAD` (build.rs).
+    if let Some(dll) = imports.normal.iter().find(|d| d.starts_with("mf")) {
+        bail!("{dll} wird beim Start geladen — Knips startet ohne Media Feature Pack nicht");
+    }
+    for dll in ["mfplat.dll", "mfreadwrite.dll"] {
         if !imports.delayed.iter().any(|d| d == dll) {
             bail!("{dll} fehlt in den verzögerten Importen");
         }
@@ -391,7 +392,7 @@ pub fn oldwin(app: &AppHandle, _out: &Path) -> Result<()> {
     let _ = settings.hide();
     std::thread::sleep(Duration::from_millis(600));
     let truth = capture::freeze(&monitors::list())?;
-    let _ = settings.show();
+    crate::wm::show(&settings);
     std::thread::sleep(Duration::from_millis(600));
     let upper = IRect::new(settings_rect.x, settings_rect.y, settings_rect.width, settings_rect.height / 2);
     let (concealed_diff, visible_diff) = (crate::selftest_capture::still_diff(&frozen, &truth, upper), crate::selftest_capture::still_diff(&with_windows, &truth, upper));

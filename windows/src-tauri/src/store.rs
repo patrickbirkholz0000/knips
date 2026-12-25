@@ -244,6 +244,8 @@ impl Store {
         paths::ensure(&self.directory(id));
         // Vorschaubild sofort (wenige ms) — die Karte zeigt es direkt.
         write_thumbnail(&image, &self.thumbnail_path(id));
+        // Anmelden, bevor die Aufnahme in der Liste steht: Wer sie dort findet (Karte, Kopieren, Beenden), wartet auf ihre Dateien.
+        let done = self.begin_write(id);
         {
             let mut inner = self.inner.lock();
             insert(&mut inner.items, item.clone());
@@ -255,7 +257,6 @@ impl Store {
         let same = factor >= 0.999 && promise.format == ImageFormat::Png && !promise.adaptive;
         let original = if same { promise.clone() } else { ImagePromise::of(image.as_ref().clone(), ImageFormat::Png) };
         let original_path = self.original_path(&item);
-        let done = self.begin_write(id);
         let this = self.clone();
         std::thread::spawn(move || {
             // Der Eintrag zuerst, noch mit dem Original als Datei (`persist`): Endet Knips ab hier mittendrin, legt der
@@ -472,6 +473,8 @@ impl Store {
     /// Kehrt sofort zurück; geschrieben wird im Hintergrund, in Reihe nach früheren Schreibvorgängen.
     /// `Written::wait` liefert, ob die sichtbare Datei wirklich ersetzt wurde.
     pub fn save_image(self: &Arc<Self>, promise: ImagePromise, document: &ImageDocument, item: &CaptureItem, size: (u32, u32), output_scale: f64) -> (CaptureItem, Written) {
+        // Zuerst anmelden: Ab dem neuen Stand soll niemand mehr die alte Datei kopieren.
+        let handles = self.begin_write(item.id);
         let updated = self
             .bump(item.id, |i| {
                 i.pixel_width = size.0;
@@ -484,7 +487,6 @@ impl Store {
         let doc_path = self.document_path(id);
         let thumb_path = self.thumbnail_path(id);
         let last_known = updated.clone();
-        let handles = self.begin_write(id);
         let written = Written(handles.1.clone());
         let this = self.clone();
         std::thread::spawn(move || {

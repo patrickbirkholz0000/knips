@@ -6,7 +6,8 @@
 //! (simulierte Tastendrücke), clipboard (echte Zwischenablage, nur für die CI), telemetry
 //! (Nutzungsstatistik gegen einen lokalen Server auf 127.0.0.1), storage (Umzug alter Daten,
 //! Aufräumen, Ablauf, Papierkorb; in der CI auch der Druck-Tasten-Vermerk in der Registry),
-//! safety (Ablageordner weg, Absturz mittendrin, kaputte Einstellungen) — `selftest_safety.rs`.
+//! safety (Ablageordner weg, Absturz mittendrin, kaputte Einstellungen) — `selftest_safety.rs`;
+//! sound (Ton im Video mit echter Soundkarte, in der CI eine virtuelle) — `selftest_audio.rs`.
 //! Mit Fenstern (startet die App unsichtbar für den Nutzer, fotografiert nur eigene Fenster): ui, render,
 //! links (Rückfrage vor knips://-Aufnahmen; Aufnahmen sind durch eine Liste ersetzt, nimmt nie auf),
 //! nomedia (Windows N/KN ohne Media Feature Pack) und oldwin (Windows vor 10 2004) — `selftest_media.rs`;
@@ -16,7 +17,8 @@
 //! update (automatische Aktualisierung gegen einen lokalen Feed, installiert nichts) — `selftest_update.rs`;
 //! quit (Beenden und Herunterfahren mit offenen Editoren und laufender Aufnahme) — `selftest_safety.rs`;
 //! cards und screens (Karten mit der echten Maus, Wechsel von Auflösung und Skalierung) — `selftest_screens.rs`;
-//! audio (Ton in Bildschirmvideos, erzeugte Töne und echte Soundkarte) — `selftest_audio.rs`.
+//! audio (Ton in Bildschirmvideos, erzeugte Töne) — `selftest_audio.rs`; monitors (zwei Bildschirme mit verschiedener
+//! Skalierung, kleiner Bildschirm, HDR, Abstecken) — `selftest_monitors.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -143,8 +145,9 @@ pub fn run(args: &[String]) -> Option<i32> {
             Ok(())
         }
         "firstshot-roh" => crate::selftest_capture::firstshot_raw(&out),
-        // Spielt für `audio` das andere Programm, dessen Ton im Video landen soll.
-        "ton" => crate::selftest_audio::play(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1000)),
+        "sound" => crate::selftest_audio::sound(&out),
+        // Ist für `sound` das andere Programm, dessen Ton im Video landen soll.
+        "ton" => crate::selftest_audio::play(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1000.0)),
         // Ist für `monitors` das andere Programm, dessen Fenster Knips aufnimmt.
         "flaeche" => crate::selftest_monitors::other_app(&args[2..]),
         other => {
@@ -1927,7 +1930,7 @@ fn ui(app: &AppHandle, out: &Path) -> Result<()> {
     for (label, route, size) in [("rec-controls", "rec-controls", (246.0, 44.0)), ("rec-countdown", "rec-countdown", (150.0, 176.0)), ("scroll-controls", "scroll-controls", (380.0, 48.0))] {
         if let Ok(w) = wm::ensure(app, &wm::Spec::floating(label, route, size)) {
             wm::center_on_cursor_monitor(&w, size);
-            let _ = w.show();
+            wm::show(&w);
             std::thread::sleep(Duration::from_millis(900));
             check(label, shoot(app, label, out, &format!("{label}.png")));
             let _ = w.hide();
@@ -2099,7 +2102,7 @@ fn webview_cache(app: &AppHandle, shown: &[String]) -> Result<()> {
         let mut spec = wm::Spec::window(&format!("cache-probe-{i}"), route, "Knips – Cache-Probe", (900.0, 650.0));
         spec.incognito = false;
         let window = wm::ensure(app, &spec)?;
-        let _ = window.show();
+        wm::show(&window);
         std::thread::sleep(Duration::from_secs(5));
         let _ = window.destroy();
         std::thread::sleep(Duration::from_secs(3));
@@ -2442,7 +2445,7 @@ fn render(app: &AppHandle, out: &Path) -> Result<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     *RENDER_OUT.lock() = Some((out.to_path_buf(), tx));
     let window = wm::ensure(app, &wm::Spec::window("selftest", "selftest-render", "Knips – Selbsttest", (1200.0, 800.0)))?;
-    let _ = window.show();
+    wm::show(&window);
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         let _ = window.eval(

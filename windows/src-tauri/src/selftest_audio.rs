@@ -1,10 +1,13 @@
-//! Selbsttest `audio`: Ton in Bildschirmvideos (Feature `dev`, mit Fenstern, nur Windows).
+//! Ton in Bildschirmvideos (Feature `dev`, mit Fenstern, nur Windows).
 //!
-//! Zuerst mit erzeugten Tönen statt Geräten, auf jedem Rechner gleich (`media::test_sound::tone_at`): Das Mikrofon liefert einen
+//! `audio`: erzeugte Töne statt Geräte, auf jedem Rechner gleich (`media::test_sound::tone_at`). Das Mikrofon liefert einen
 //! Gleitton, der Computer einen Dauerton. Im fertigen Video lässt sich damit auf einzelne Werte genau messen, ob Ton und Bild
-//! zusammenpassen. Danach mit echten Geräten, falls ein anderes Programm einen Ton abspielt (`KNIPS_TEST_TONE`): Die CI
-//! richtet dafür mit `scripts/sound-card.ps1` eine virtuelle Soundkarte ein, an deren Mikrofon herauskommt, was Programme
-//! abspielen, und startet `--selftest ton`.
+//! zusammenpassen. Dazu die Oberfläche, mit und ohne Mikrofon.
+//!
+//! `sound`: echte Geräte, falls ein anderes Programm einen Ton abspielt (`KNIPS_TEST_TONE`). Die CI richtet dafür mit
+//! `scripts/sound-card.ps1` eine virtuelle Soundkarte ein, an deren Mikrofon herauskommt, was Programme abspielen, und startet
+//! `--selftest ton`. Ein eigener Test, weil Windows sich die Erlaubnis fürs Mikrofon je Programmstart merkt: `audio` verweigert
+//! sie sich.
 
 use std::f64::consts::TAU;
 use std::path::{Path, PathBuf};
@@ -30,7 +33,7 @@ const SYSTEM: SoundSources = SoundSources { microphone: false, system: true };
 /// Ton, den Knips selbst abspielt.
 const OWN: u32 = 500;
 /// Zweiter Ton des anderen Programms: die ersten 100 ms jeder Sekunde der Systemuhr.
-const BEAT: u32 = 2500;
+const BEAT: f64 = 2500.0;
 
 /// Tonspur, ausgerichtet: Wert 0 gehört zum ersten Bild. Mono steht in beiden Kanälen.
 struct Track {
@@ -104,7 +107,7 @@ fn jump(v: &[f32], rate: u32, freq: f64) -> f64 {
 /// `first`: Zeit des ersten Bildes.
 fn beat(track: &Track, first: i64) -> Option<f64> {
     let step = track.rate as usize / 500;
-    let level: Vec<f64> = track.left.windows(2 * step).step_by(step).map(|w| pitch(w, track.rate, BEAT as f64)).collect();
+    let level: Vec<f64> = track.left.windows(2 * step).step_by(step).map(|w| pitch(w, track.rate, BEAT)).collect();
     let half = level.iter().copied().fold(0.0, f64::max) / 2.0;
     let mut starts: Vec<usize> = vec![];
     for (i, w) in level.windows(2).enumerate() {
@@ -254,6 +257,8 @@ fn in_app(check: &mut Checks, app: &AppHandle, out: &Path, card: bool) -> Result
     test_sound::set_mode(Mode::Tones);
     let before = known();
     check.ok("Aufnahme mit Ton startet", begin(BOTH), format!("{:?}", alerts()));
+    // Die Leiste entsteht kurz nach dem Start der Aufnahme.
+    eventually(10, || app.get_webview_window(crate::recording::CONTROLS).is_some());
     let bar = app.get_webview_window(crate::recording::CONTROLS).context("keine Leiste")?;
     check.ok("Leiste zeigt beide Quellen", wait_js(&bar, "String(document.querySelectorAll('.rec-source').length)", "2", 8), "");
     std::thread::sleep(Duration::from_millis(400));
@@ -298,7 +303,7 @@ fn in_app(check: &mut Checks, app: &AppHandle, out: &Path, card: bool) -> Result
 fn devices(check: &mut Checks, out: &Path, other: f64) -> Result<()> {
     allow_microphone(true);
     check.ok("Ausgabegerät da", test_sound::has_output(), "");
-    check.ok("Knips spielt selbst einen Ton", sound::play_tone(Some(OWN), None), "");
+    check.ok("Knips spielt selbst einen Ton", sound::play_tone(Some(OWN)), "");
     std::thread::sleep(Duration::from_millis(500));
     let mut beats = vec![];
     for (mode, want, name, file, own) in [
@@ -309,7 +314,11 @@ fn devices(check: &mut Checks, out: &Path, other: f64) -> Result<()> {
         test_sound::set_mode(mode);
         let video = record(out, file, want, 5.0)?;
         let first = media::TEST_FIRST_FRAME.load(Ordering::SeqCst);
-        check.ok(&format!("{name}: nimmt auf"), video.sources == want && video.problems.is_empty(), format!("{:?}", video.problems));
+        let works = video.sources == want && video.problems.is_empty();
+        check.ok(&format!("{name}: nimmt auf"), works, format!("{:?}", video.problems));
+        if want.microphone && !works {
+            consent();
+        }
         let Some(track) = Track::read(&video.path)? else {
             check.ok(&format!("{name}: Tonspur"), false, "fehlt");
             continue;
@@ -325,41 +334,50 @@ fn devices(check: &mut Checks, out: &Path, other: f64) -> Result<()> {
         check.ok(&format!("{name}: Ton endet mit dem Bild"), (track.seconds() - video.seconds).abs() < 0.05, format!("{:.3} s, Bild {:.3} s", track.seconds(), video.seconds));
         beats.push(beat(&track, first));
     }
-    sound::play_tone(None, None);
-    // Bis das andere Programm wirklich klingt, vergehen ein paar Hundertstel, die beiden ersten Wege müssen es zur selben Zeit
-    // hören. Am Mikrofon der virtuellen Soundkarte kommt es später an: Sie puffert selbst.
-    let together = matches!(beats[..], [Some(others), Some(output), Some(microphone)]
-        if others > -20.0 && others < 150.0 && (output - others).abs() < 40.0 && microphone > others - 20.0 && microphone < others + 200.0);
+    sound::play_tone(None);
+    // Niemand bemerkt Ton, der bis 45 ms zu früh oder bis 125 ms zu spät kommt (ITU-R BT.1359). Am Mikrofon der virtuellen
+    // Soundkarte kommt er später an: Sie puffert selbst.
+    let fits = |late: f64, most: f64| late > -45.0 && late < most;
+    let together = matches!(beats[..], [Some(others), Some(output), Some(microphone)] if fits(others, 125.0) && fits(output, 125.0) && fits(microphone, 250.0));
     check.ok("Ton und Bild gleichzeitig, auf jedem Weg", together, format!("Schläge nach {beats:.0?} ms"));
     Ok(())
+}
+
+/// Für das Protokoll: was Windows über die Erlaubnis fürs Mikrofon gespeichert hat.
+fn consent() {
+    for root in ["HKLM", "HKCU"] {
+        let key = format!(r"{root}\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone");
+        let text = std::process::Command::new("reg").args(["query", &key, "/s"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        println!("   {}", text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · "));
+    }
+}
+
+/// Ton des anderen Programms (Hz), wenn es eine Soundkarte gibt.
+fn tone() -> Option<f64> {
+    std::env::var("KNIPS_TEST_TONE").ok()?.parse().ok()
 }
 
 pub fn audio(app: &AppHandle, out: &Path) -> Result<()> {
     *TEST_ALERTS.lock() = Some(vec![]);
     let mut check = Checks::default();
-    let tone: Option<f64> = std::env::var("KNIPS_TEST_TONE").ok().and_then(|f| f.parse().ok());
     println!("Erzeugte Töne:");
     generated(&mut check, out)?;
     println!("In der App:");
-    in_app(&mut check, app, out, tone.is_some())?;
-    println!("Echte Geräte:");
-    match tone {
+    in_app(&mut check, app, out, tone().is_some())?;
+    check.done()
+}
+
+pub fn sound(out: &Path) -> Result<()> {
+    let mut check = Checks::default();
+    match tone() {
         Some(freq) => devices(&mut check, out, freq)?,
-        None => println!("   (nicht geprüft: keine Soundkarte, auf der ein anderes Programm einen Ton spielt)"),
+        None => println!("Nicht geprüft: keine Soundkarte, auf der ein anderes Programm einen Ton spielt."),
     }
-    test_sound::set_mode(Mode::Devices);
     check.done()
 }
 
 /// `--selftest ton <ordner> [hz]`: das andere Programm. Spielt, bis es beendet wird.
-pub fn play(freq: u32) -> Result<()> {
-    // Genau zur vollen Sekunde beginnen: Daran misst der Test, wann der Ton im Video ankommt.
-    const SECOND: i64 = 10_000_000;
-    std::thread::sleep(Duration::from_nanos((SECOND - test_sound::now().rem_euclid(SECOND)) as u64 * 100));
-    if !sound::play_tone(Some(freq), Some(BEAT)) {
-        anyhow::bail!("Windows spielt keinen Ton ab");
-    }
+pub fn play(freq: f64) -> Result<()> {
     println!("Spiele {freq} Hz");
-    std::thread::sleep(Duration::from_secs(600));
-    Ok(())
+    test_sound::play(freq, BEAT)
 }

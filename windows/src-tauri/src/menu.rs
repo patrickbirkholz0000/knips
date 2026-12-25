@@ -81,7 +81,7 @@ pub fn show(app: &AppHandle, anchor: Option<(i32, i32)>) {
     y = y.min(m.work.bottom() - h - gap).max(m.work.y + gap);
     wm::place(&window, &m, (WIDTH, height()), (x, y));
     knips().emit("menu-opened", ());
-    let _ = window.show();
+    wm::show(&window);
     let _ = window.set_focus();
     if let Some(h) = wm::hwnd(&window) {
         knips_platform::shell::activate(h);

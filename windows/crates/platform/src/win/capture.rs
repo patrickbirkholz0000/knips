@@ -487,6 +487,9 @@ pub(crate) fn set_excluded(h: windows::Win32::Foundation::HWND, what: &str) -> b
 
 /// Fenster aus allen Aufnahmen ausschließen (`WDA_EXCLUDEFROMCAPTURE`) bzw. wieder zulassen. Vor
 /// Windows 10 2004 ohne Wirkung (siehe `exclusion_supported`).
+///
+/// Ein verborgenes Fenster bleibt ausgeschlossen, bis es erscheint (`wm::show`). Hebt man seinen Ausschluss vorher auf,
+/// liegt es manchmal als weiße Fläche im Bildschirmbild (CI, Selbsttest `sharing`, etwa in jedem vierten Lauf).
 pub fn exclude_from_capture(handle: isize, exclude: bool) {
     // Nur ändern, was sich ändert (neue Fenster stehen auf WDA_NONE).
     if exclude == is_excluded(handle) {
@@ -496,9 +499,14 @@ pub fn exclude_from_capture(handle: isize, exclude: bool) {
         set_excluded(hwnd(handle), "Fenster");
         return;
     }
-    // SAFETY: ungültige Handles ergeben nur einen Fehler.
-    if let Err(e) = unsafe { SetWindowDisplayAffinity(hwnd(handle), WDA_NONE) } {
-        log::warn!("SetWindowDisplayAffinity fehlgeschlagen: {e}");
+    // SAFETY: ungültige Handles ergeben nur `false` oder einen Fehler.
+    unsafe {
+        if !IsWindowVisible(hwnd(handle)).as_bool() {
+            return;
+        }
+        if let Err(e) = SetWindowDisplayAffinity(hwnd(handle), WDA_NONE) {
+            log::warn!("SetWindowDisplayAffinity fehlgeschlagen: {e}");
+        }
     }
 }
 
@@ -540,47 +548,27 @@ pub fn capturable(handle: isize) -> bool {
 const CLOAK_SETTLE: Duration = Duration::from_millis(50);
 
 /// Eigene Fenster für ein Standbild aus dem Bild nehmen: Ab Windows 10 2004 per `WDA_EXCLUDEFROMCAPTURE` — auf
-/// dem Bildschirm ändert sich nichts, nur Aufnahmen sehen sie kurz nicht; das gilt für alle noch nicht
-/// ausgeschlossenen, auch gerade verborgene (ein eben geschlossenes Menü blendet womöglich noch aus). Davor per
-/// `DWMWA_CLOAK` nur die sichtbaren: kurz unsichtbar, aber ohne Ausblenden (kein Fokuswechsel, keine Animation),
-/// dann warten, bis der Bildschirm ohne sie gezeichnet ist. Liefert sie für `reveal_after_capture`.
+/// dem Bildschirm ändert sich nichts, nur Aufnahmen sehen sie kurz nicht; das gilt für alle, auch gerade verborgene (ein
+/// eben geschlossenes Menü blendet womöglich noch aus). Davor per `DWMWA_CLOAK` nur die sichtbaren: kurz unsichtbar, aber
+/// ohne Ausblenden (kein Fokuswechsel, keine Animation), dann warten, bis der Bildschirm ohne sie gezeichnet ist.
+/// Liefert die verhüllten für `reveal_after_capture`.
 pub fn conceal_for_capture(handles: &[isize]) -> Vec<isize> {
-    let exclude = exclusion_supported();
-    let mut concealed = Vec::new();
-    for &handle in handles {
-        let h = hwnd(handle);
-        if is_excluded(handle) || (!exclude && !on_screen(h)) {
-            continue;
+    if exclusion_supported() {
+        for &handle in handles {
+            exclude_from_capture(handle, true);
         }
-        let done = if exclude {
-            // SAFETY: ungültige Handles ergeben nur einen Fehler.
-            unsafe { SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).is_ok() }
-        } else {
-            set_cloak(h, true)
-        };
-        if done {
-            concealed.push(handle);
-        } else {
-            log::warn!("Fenster für das Standbild nicht verborgen");
-        }
+        return Vec::new();
     }
-    if !exclude && !concealed.is_empty() {
+    let cloaked: Vec<isize> = handles.iter().copied().filter(|&h| on_screen(hwnd(h)) && set_cloak(hwnd(h), true)).collect();
+    if !cloaked.is_empty() {
         std::thread::sleep(CLOAK_SETTLE);
     }
-    concealed
+    cloaked
 }
 
-/// Mit `conceal_for_capture` verborgene Fenster wieder zulassen bzw. zeigen (ohne sie zu aktivieren).
+/// Mit `conceal_for_capture` verhüllte Fenster wieder enthüllen (ohne sie zu aktivieren).
 pub fn reveal_after_capture(handles: &[isize]) {
-    let exclude = exclusion_supported();
     for &handle in handles {
-        if exclude {
-            // SAFETY: ungültige Handles ergeben nur einen Fehler.
-            unsafe {
-                let _ = SetWindowDisplayAffinity(hwnd(handle), WDA_NONE);
-            }
-        } else {
-            set_cloak(hwnd(handle), false);
-        }
+        set_cloak(hwnd(handle), false);
     }
 }

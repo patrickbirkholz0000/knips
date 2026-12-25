@@ -118,8 +118,8 @@ fn show(b: Brightness) -> String {
 /// Aufnahmen. Ausschluss wie in der echten App (`wm::set_sandbox_exclusion`). Eine Desktop Duplication sieht,
 /// was jede andere Aufnahme-App sieht.
 pub fn sharing(app: &AppHandle, out: &Path) -> Result<()> {
-    use crate::selftest::probe;
-    use crate::wm;
+    use crate::selftest::{eventually, probe};
+    use crate::{cards, menu, recording, scroll, wm};
     let k = crate::app::knips();
     if !capture::exclusion_supported() {
         bail!("Windows kann hier keine Fenster aus Aufnahmen ausschließen");
@@ -141,12 +141,12 @@ pub fn sharing(app: &AppHandle, out: &Path) -> Result<()> {
     k.coordinator.finish(knips_platform::sample::sample_image(640, 400, 1.0), 1.0, &m, CaptureSource::User);
     k.pins.pin(Arc::new(knips_platform::sample::sample_image(320, 200, 1.0)), 1.0)?;
     k.hud.show("Test", "check");
-    for (label, route, size) in [(crate::recording::CONTROLS, "rec-controls", (246.0, 44.0)), (crate::recording::COUNTDOWN, "rec-countdown", (150.0, 176.0)), (crate::scroll::PANEL, "scroll-controls", (380.0, 48.0))] {
+    for (label, route, size) in [(recording::CONTROLS, "rec-controls", (246.0, 44.0)), (recording::COUNTDOWN, "rec-countdown", (150.0, 176.0)), (scroll::PANEL, "scroll-controls", (380.0, 48.0))] {
         wm::ensure(app, &wm::Spec::floating(label, route, size))?;
     }
     std::thread::sleep(Duration::from_millis(1500));
     let pin = app.webview_windows().into_keys().find(|l| l.starts_with("pin-")).context("Pin fehlt")?;
-    let normal = ["settings", crate::cards::LABEL, crate::menu::LABEL, pin.as_str()];
+    let normal = ["settings", cards::LABEL, pin.as_str()];
     println!("Standard (Einstellung aus):");
     for label in normal {
         check(&format!("{label}: für andere Apps sichtbar"), excluded(label) == Some(false));
@@ -154,7 +154,7 @@ pub fn sharing(app: &AppHandle, out: &Path) -> Result<()> {
     for label in wm::CAPTURE_CHROME {
         check(&format!("{label}: gehört zur Aufnahme, ausgeschlossen"), excluded(label) == Some(true));
     }
-    let cards_visible = || app.get_webview_window(crate::cards::LABEL).is_some_and(|w| w.is_visible().unwrap_or(false));
+    let cards_visible = || app.get_webview_window(cards::LABEL).is_some_and(|w| w.is_visible().unwrap_or(false));
     check("Karte nach der Aufnahme sichtbar", cards_visible());
 
     // Bildschirmbild wie bei Discord/OBS: zeigt die Einstellungen. Vergleich: Bild ohne sie (ausgeblendet), in der
@@ -192,7 +192,7 @@ pub fn sharing(app: &AppHandle, out: &Path) -> Result<()> {
     std::thread::sleep(Duration::from_millis(700));
     let truth = capture::freeze(&monitors::list())?;
     for w in &shown {
-        let _ = w.show();
+        wm::show(w);
     }
     std::thread::sleep(Duration::from_millis(700));
     let save = |frozen: &[Frozen], name: &str| {
@@ -230,7 +230,22 @@ pub fn sharing(app: &AppHandle, out: &Path) -> Result<()> {
     println!("   eigenes Standbild: Abweichung {d:.1}, Fenster {ms} ms für Aufnahmen verborgen");
     check("eigenes Standbild ohne Knips-Fenster", d <= 3.0);
     check("dabei auf dem Bildschirm unverändert (sichtbar, nur für Aufnahmen verborgen)", !during_capturable && during_visible);
-    check("danach wieder für andere Apps sichtbar", excluded("settings") == Some(false) && capture::capturable(settings_h));
+    check("danach wieder für andere Apps sichtbar", eventually(3, || normal.iter().all(|l| excluded(l) == Some(false)) && capture::capturable(settings_h)));
+
+    // Zwei Aufnahmen kurz nacheinander: Die Karte der ersten erscheint, während das Standbild der zweiten entsteht.
+    let card = app.get_webview_window(cards::LABEL).context("Karten fehlen")?;
+    let _ = card.hide();
+    std::thread::sleep(Duration::from_millis(300));
+    let conceal = wm::conceal_for_still();
+    wm::show(&card);
+    std::thread::sleep(Duration::from_millis(400));
+    let still = capture::freeze(&monitors::list())?;
+    drop(conceal);
+    save(&still, "karte-waehrend-standbild");
+    let d = still_diff(&still, &truth, window_rect(app, cards::LABEL)?);
+    println!("   Karte erscheint während eines Standbilds: Abweichung {d:.1}");
+    check("Karte, die während eines Standbilds erscheint, fehlt darin", cards_visible() && d <= 3.0);
+    check("danach auch sie für andere Apps sichtbar", eventually(3, || excluded(cards::LABEL) == Some(false)));
 
     // Schalter „In Bildschirmübertragungen verbergen“ (Datenschutz) — über die Oberfläche.
     let switch = "[...document.querySelectorAll('.k-row')].find(r => r.textContent.includes('In Bildschirmübertragungen verbergen'))?.querySelector('[role=switch]')";
@@ -245,7 +260,7 @@ pub fn sharing(app: &AppHandle, out: &Path) -> Result<()> {
     });
     check("Schalter schaltet die Einstellung ein", on);
     println!("Einstellung an:");
-    for label in normal.iter().copied().chain(wm::CAPTURE_CHROME) {
+    for label in normal.iter().copied().chain([menu::LABEL]).chain(wm::CAPTURE_CHROME) {
         check(&format!("{label}: sofort ausgeschlossen"), excluded(label) == Some(true));
     }
     crate::commands::show_history(app);
@@ -272,57 +287,37 @@ pub fn sharing(app: &AppHandle, out: &Path) -> Result<()> {
     }
     check("Einblendung bleibt ausgeschlossen", excluded(crate::hud::LABEL) == Some(true));
 
-    // Verborgene Fenster: Ein ausdrückliches WDA_NONE auf ein verborgenes Fenster darf es nicht ins Bild holen
-    // (Menü, vorgewärmt und nie gezeigt). Vergleich im Bereich des Menüs mit dem Bild davor.
-    println!("Verborgenes Menü:");
-    let menu_w = app.get_webview_window(crate::menu::LABEL).context("Menü fehlt")?;
-    let menu_h = wm::hwnd(&menu_w).context("Menü ohne HWND")?;
-    let menu_rect = {
-        let (p, s) = (menu_w.outer_position()?, menu_w.outer_size()?);
-        IRect::new(p.x, p.y, s.width as i32, s.height as i32)
-    };
+    // Verborgene Fenster (Menü und Leisten, vorgewärmt und noch nie gezeigt) bleiben ausgeschlossen, bis sie erscheinen.
+    // Hebt man den Ausschluss vorher auf, liegen sie manchmal als weiße Fläche im Bild.
+    println!("Verborgene Fenster:");
     let base = capture::freeze(&monitors::list())?;
-    save(&base, "menue-vorher");
-    let conceal = wm::conceal_for_still();
-    drop(conceal);
-    std::thread::sleep(Duration::from_millis(200));
-    let after_still = capture::freeze(&monitors::list())?;
-    save(&after_still, "menue-nach-standbild");
-    capture::exclude_from_capture(menu_h, true);
-    capture::exclude_from_capture(menu_h, false);
-    std::thread::sleep(Duration::from_millis(200));
-    let after_none = capture::freeze(&monitors::list())?;
-    save(&after_none, "menue-nach-wda-none");
-    let (d_still, d_none) = (still_diff(&after_still, &base, menu_rect), still_diff(&after_none, &base, menu_rect));
-    println!("   Abweichung im Bereich des Menüs zum Bild davor: nach einem Standbild {d_still:.1}, nach ausdrücklichem WDA_NONE {d_none:.1}");
-    check("verborgenes Menü bleibt nach einem Standbild unsichtbar", d_still <= 3.0);
-    // Leisten (beim Anlegen ausgeschlossen, verborgen): Ausschluss kurz aufheben — liegt dort etwas im Bild?
-    for label in [crate::recording::CONTROLS, crate::recording::COUNTDOWN, crate::scroll::PANEL] {
-        let Some(w) = app.get_webview_window(label) else { continue };
-        let Some(h) = wm::hwnd(&w) else { continue };
-        let r = match (w.outer_position(), w.outer_size()) {
-            (Ok(p), Ok(s)) => IRect::new(p.x, p.y, s.width as i32, s.height as i32),
-            _ => continue,
-        };
+    save(&base, "verborgen-vorher");
+    drop(wm::conceal_for_still());
+    std::thread::sleep(Duration::from_millis(300));
+    for label in [menu::LABEL, recording::CONTROLS, recording::COUNTDOWN, scroll::PANEL] {
+        let h = app.get_webview_window(label).and_then(|w| wm::hwnd(&w)).with_context(|| format!("{label} fehlt"))?;
         capture::exclude_from_capture(h, false);
         std::thread::sleep(Duration::from_millis(200));
         let still = capture::freeze(&monitors::list())?;
-        capture::exclude_from_capture(h, true);
-        let d = still_diff(&still, &base, r);
-        println!("   {label} verborgen, Ausschluss aufgehoben: Abweichung {d:.1}");
-        check(&format!("{label}: verborgen nichts im Bild"), d <= 3.0);
+        let d = still_diff(&still, &base, window_rect(app, label)?);
+        println!("   {label}: Abweichung {d:.1}, ausgeschlossen {}", capture::is_excluded(h));
+        check(&format!("{label}: verborgen nichts im Bild, weiter ausgeschlossen"), d <= 3.0 && capture::is_excluded(h));
     }
+    menu::show(app, Some((m.work.right() - 200, m.work.bottom() + 10)));
+    check("Menü erscheint: für andere Apps sichtbar", eventually(3, || excluded(menu::LABEL) == Some(false)));
+    menu::close(app);
+    std::thread::sleep(Duration::from_millis(400));
 
     // Videoaufnahme (bis zum Countdown, dann abgebrochen): Karten und Menü weg, eigene Fenster aus dem Video.
     println!("Videoaufnahme:");
     k.settings.update(|s| s.recording_countdown = true);
-    crate::menu::show(app, Some((m.work.right() - 200, m.work.bottom() + 10)));
+    menu::show(app, Some((m.work.right() - 200, m.work.bottom() + 10)));
     std::thread::sleep(Duration::from_millis(800));
     k.recording.begin(m.clone(), IRect::new(m.rect.width / 4, m.rect.height / 4, m.rect.width / 2, m.rect.height / 2), CaptureSource::User);
     std::thread::sleep(Duration::from_millis(800));
     check("Countdown läuft", k.recording.is_busy());
     check("Karten ausgeblendet", !cards_visible() && k.cards.is_suspended());
-    check("Menü geschlossen", !crate::menu::is_open(app));
+    check("Menü geschlossen", !menu::is_open(app));
     check("Einstellungen und Pin aus dem Video", excluded("settings") == Some(true) && excluded(&pin) == Some(true));
     k.recording.stop(false);
     std::thread::sleep(Duration::from_millis(1200));

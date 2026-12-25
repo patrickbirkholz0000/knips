@@ -39,7 +39,7 @@ pub fn com_init() -> Com {
 }
 
 /// Media-Foundation-DLLs, die `knips.exe` verzögert lädt (`src-tauri/build.rs`, `/DELAYLOAD`).
-pub const MF_DLLS: [&str; 3] = ["mfplat.dll", "mfreadwrite.dll", "mf.dll"];
+pub const MF_DLLS: [&str; 2] = ["mfplat.dll", "mfreadwrite.dll"];
 
 /// Gibt es Media Foundation? Fehlt in Windows-N/KN-Editionen ohne „Media Feature Pack“. Die DLLs
 /// werden verzögert geladen: Ein Aufruf ohne sie würde den Prozess beenden — deshalb prüft `enter`

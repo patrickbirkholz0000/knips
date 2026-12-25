@@ -47,7 +47,7 @@ impl Hud {
         #[cfg(feature = "dev")]
         TEST_SHOWN.lock().push(text.clone());
         k.emit("hud-show", HudMessage { text, icon });
-        let _ = window.show();
+        wm::show(&window);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         std::thread::spawn(move || {
             // 1,4 s stehen + 0,25 s Ausblenden (die Seite blendet selbst aus).

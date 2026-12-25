@@ -274,7 +274,7 @@ impl Cards {
             first
         };
         if first {
-            let _ = window.show();
+            wm::show(&window);
         }
     }
 

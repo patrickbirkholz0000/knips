@@ -160,6 +160,7 @@ pub fn safety(_out: &Path) -> Result<()> {
         file(&normal) == chosen.join("Normal.png") && file(&normal).is_file() && shelf.entry(normal.id).is_some_and(|e| e.file_path == normal.file_path) && !store.is_kept(&normal)
     }, &normal.file_path);
     check.ok("dabei keine Meldung", notices.is_empty() && errors.is_empty(), format!("{notices:?} {errors:?}"));
+    listed_and_written(&mut check, store);
 
     let gone = Blocked::new(&chosen)?;
     let default = shelf.add("Ausgewichen")?;
@@ -235,6 +236,29 @@ pub fn safety(_out: &Path) -> Result<()> {
         println!("(Videos, zweites Laufwerk und festgehaltene Dateien nur unter Windows)");
     }
     check.done()
+}
+
+/// Wer eine Aufnahme in dem Moment benutzt, in dem sie in der Liste auftaucht (Karte, Verlauf, Beenden), wartet auf ihre Dateien.
+/// Bis 1.0.2 fehlten sie dann manchmal: Der Eintrag stand schon in der Liste, bevor das Schreiben angemeldet war.
+fn listed_and_written(check: &mut Checks, store: &Arc<Store>) {
+    let (mut early, mut idle) = (0, 0);
+    for round in 0..12 {
+        let before: HashSet<Id> = store.items().iter().map(|i| i.id).collect();
+        let adding = {
+            let store = store.clone();
+            std::thread::spawn(move || store.add_image(sample::sample_image(2560, 1440, 1.0), 1.0, None, Some(format!("Reihe {round}"))))
+        };
+        let new = loop {
+            if let Some(item) = store.items().into_iter().find(|i| !before.contains(&i.id)) {
+                break item;
+            }
+            std::hint::spin_loop();
+        };
+        idle += !store.writing() as usize;
+        early += !store.settled(new.id).is_some_and(|i| file(&i).is_file() && store.original_path(&i).is_file()) as usize;
+        let _ = adding.join();
+    }
+    check.ok("sobald eine Aufnahme in der Liste steht, wartet jeder auf ihre Dateien", early == 0 && idle == 0, format!("{early}× zu früh, {idle}× „nichts zu tun“, von 12"));
 }
 
 fn settings_survive(check: &mut Checks) -> Result<()> {

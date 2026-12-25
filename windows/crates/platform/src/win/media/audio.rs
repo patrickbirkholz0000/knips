@@ -654,15 +654,54 @@ pub mod test {
         [Mode::Devices, Mode::Tones, Mode::OutputDevice][MODE.load(Ordering::SeqCst) as usize]
     }
 
-    /// Systemuhr (100 ns), in allen Programmen dieselbe.
-    pub fn now() -> i64 {
-        qpc_100ns()
-    }
-
     /// Gibt es ein Gerät, das Ton ausgibt?
     pub fn has_output() -> bool {
         let _com = com_init();
         endpoint(eRender, eConsole).is_ok()
+    }
+
+    /// Spielt über das Standardgerät einen Dauerton, bis der Prozess endet, dazu in den ersten 100 ms jeder vollen Sekunde der
+    /// Systemuhr einen zweiten. Wann ein Wert zu hören ist, sagt die Uhr des Geräts.
+    pub fn play(freq: f64, beat: f64) -> Result<()> {
+        const SECOND: i64 = 10_000_000;
+        let _com = com_init();
+        let client = activate(&endpoint(eRender, eConsole)?)?;
+        let format = format(2, STEREO);
+        let sine = |f: f64, t: f64| 0.25 * (std::f64::consts::TAU * f * t).sin() as f32;
+        // SAFETY: `format` lebt über den Aufruf. Zwischen `GetBuffer` und `ReleaseBuffer` gehören uns `free` Werte je Kanal.
+        unsafe {
+            let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, SECOND / 5, 0, &raw const format as *const WAVEFORMATEX, None).ctx("Wiedergabe einrichten")?;
+            let size = client.GetBufferSize().ctx("Wiedergabe")?;
+            let render: IAudioRenderClient = client.GetService().ctx("Wiedergabe")?;
+            let clock: IAudioClock = client.GetService().ctx("Geräteuhr")?;
+            let per_second = clock.GetFrequency().ctx("Geräteuhr")? as f64;
+            client.Start().ctx("Wiedergabe starten")?;
+            // Wann der erste Wert zu hören war (Sekunden auf der Systemuhr).
+            let mut began: Option<f64> = None;
+            let mut written = 0u64;
+            loop {
+                let (mut position, mut at) = (0u64, 0u64);
+                clock.GetPosition(&mut position, Some(&mut at)).ctx("Geräteuhr")?;
+                if position > 0 {
+                    began = Some(at as f64 / SECOND as f64 - position as f64 / per_second);
+                }
+                let free = size - client.GetCurrentPadding().ctx("Wiedergabe")?;
+                if free > 0 {
+                    let data = render.GetBuffer(free).ctx("Wiedergabe")? as *mut f32;
+                    for i in 0..free as usize {
+                        let t = (written + i as u64) as f64 / RATE as f64;
+                        let second = began.map_or(1.0, |b| (b + t).rem_euclid(1.0));
+                        let v = sine(freq, t) + if second < 0.1 { sine(beat, second) } else { 0.0 };
+                        data.add(2 * i).write_unaligned(v);
+                        data.add(2 * i + 1).write_unaligned(v);
+                    }
+                    render.ReleaseBuffer(free, 0).ctx("Wiedergabe")?;
+                    written += free as u64;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 
     /// Mikrofon: Gleitton 300 → 1500 Hz, 1,0–2,0 s nach dem ersten Bild. Computerton: 3000 Hz, 1,5–2,5 s, rechts halb so

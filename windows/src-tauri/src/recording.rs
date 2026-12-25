@@ -591,7 +591,7 @@ impl Recording {
         let s = monitor.scale;
         let (w, h) = ((COUNTDOWN_SIZE.0 * s) as i32, (COUNTDOWN_SIZE.1 * s) as i32);
         wm::place(&window, monitor, COUNTDOWN_SIZE, (area.x + (area.width - w) / 2, area.y + (area.height - h) / 2));
-        let _ = window.show();
+        wm::show(&window);
     }
 
     /// Leiste unter dem Bereich; passt sie nicht, darüber; bei Vollbild unten im Bild.
@@ -612,6 +612,6 @@ impl Recording {
         }
         x = x.clamp(work.x + (8.0 * s) as i32, work.right() - w - (8.0 * s) as i32);
         wm::place(&window, monitor, size, (x, y));
-        let _ = window.show();
+        wm::show(&window);
     }
 }

@@ -233,7 +233,7 @@ impl Scroll {
         }
         x = x.clamp(work.x + (8.0 * s) as i32, work.right() - w - (8.0 * s) as i32);
         wm::place(&window, monitor, PANEL_SIZE, (x, y));
-        let _ = window.show();
+        wm::show(&window);
     }
 }
 

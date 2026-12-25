@@ -3,7 +3,7 @@
 /// erst beim ersten Aufruf geladen; vorher prüft `knips_platform::media::available()`, ob es sie gibt
 /// (sonst sind Videofunktionen gesperrt, Screenshots gehen weiter). Muss zu `win/media/util.rs::MF_DLLS`
 /// passen; der Selbsttest `nomedia` prüft die Importtabelle der fertigen knips.exe.
-const DELAY_LOAD: [&str; 3] = ["mfplat.dll", "mfreadwrite.dll", "mf.dll"];
+const DELAY_LOAD: [&str; 2] = ["mfplat.dll", "mfreadwrite.dll"];
 
 // Eigene Befehle (`commands.rs`, `generate_handler!` in main.rs) bekommen Berechtigungen `allow-<befehl>`.
 // Sobald es diese Liste gibt, darf ein Fenster nur noch die Befehle aufrufen, die ihm eine Capability in

@@ -71,18 +71,16 @@ pub fn play_shutter() {
     }
 }
 
-/// Nur Selbsttests: Dauerton über das Standardgerät, `None` = aus. `beat`: dazu in den ersten 100 ms jeder Sekunde ein zweiter
-/// Ton. `false`: Windows gibt ihn nicht aus.
+/// Nur Selbsttests: Dauerton über das Standardgerät, `None` = aus. `false`: Windows gibt ihn nicht aus.
 #[cfg(feature = "dev")]
-pub fn play_tone(freq: Option<u32>, beat: Option<u32>) -> bool {
+pub fn play_tone(freq: Option<u32>) -> bool {
     use windows::Win32::Media::Audio::{SND_FLAGS, SND_LOOP};
     let Some(freq) = freq else {
         // SAFETY: beendet die laufende Wiedergabe.
         return unsafe { PlaySoundW(PCWSTR::null(), None, SND_FLAGS(0)) }.as_bool();
     };
     // Eine Sekunde mit ganzen Schwingungen: Die Schleife hat keine Naht.
-    let sine = |f: u32, i: u32| (std::f64::consts::TAU * f as f64 * i as f64 / RATE as f64).sin() as f32;
-    let samples: Vec<f32> = (0..RATE).map(|i| 0.25 * (sine(freq, i) + beat.filter(|_| i < RATE / 10).map_or(0.0, |b| sine(b, i)))).collect();
+    let samples: Vec<f32> = (0..RATE).map(|i| 0.25 * (std::f64::consts::TAU * freq as f64 * i as f64 / RATE as f64).sin() as f32).collect();
     let wav: &'static [u8] = Vec::leak(wav(&samples));
     // SAFETY: Die Daten bleiben für die Dauer des Prozesses gültig.
     unsafe { PlaySoundW(PCWSTR(wav.as_ptr() as *const u16), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_LOOP) }.as_bool()

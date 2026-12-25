@@ -101,7 +101,8 @@ pub mod capture {
     }
 
     /// Fenster aus allen Aufnahmen ausschließen (`WDA_EXCLUDEFROMCAPTURE`) bzw. wieder zulassen. Vor
-    /// Windows 10 2004 ohne Wirkung (siehe `exclusion_supported`).
+    /// Windows 10 2004 ohne Wirkung (siehe `exclusion_supported`). Ein verborgenes Fenster bleibt ausgeschlossen, bis es
+    /// erscheint.
     pub fn exclude_from_capture(hwnd: isize, exclude: bool) {
         let _ = (hwnd, exclude);
     }
@@ -124,14 +125,14 @@ pub mod capture {
     }
 
     /// Eigene Fenster für ein Standbild aus dem Bild nehmen: ab Windows 10 2004 per `WDA_EXCLUDEFROMCAPTURE`
-    /// (auf dem Bildschirm ändert sich nichts; alle noch nicht ausgeschlossenen), davor per `DWMWA_CLOAK` (nur
-    /// sichtbare, dann warten, bis der Bildschirm ohne sie gezeichnet ist). Liefert sie für `reveal_after_capture`.
+    /// (auf dem Bildschirm ändert sich nichts; alle), davor per `DWMWA_CLOAK` (nur sichtbare, dann warten, bis der
+    /// Bildschirm ohne sie gezeichnet ist). Liefert die verhüllten für `reveal_after_capture`.
     pub fn conceal_for_capture(handles: &[isize]) -> Vec<isize> {
         let _ = handles;
         Vec::new()
     }
 
-    /// Mit `conceal_for_capture` verborgene Fenster wieder zulassen bzw. zeigen (ohne sie zu aktivieren).
+    /// Mit `conceal_for_capture` verhüllte Fenster wieder enthüllen (ohne sie zu aktivieren).
     pub fn reveal_after_capture(handles: &[isize]) {
         let _ = handles;
     }
@@ -591,8 +592,8 @@ pub mod sound {
     pub fn play_shutter() {}
 
     /// Nur Selbsttests: Dauerton über das Standardgerät, `None` = aus. `false`: Windows gibt ihn nicht aus.
-    pub fn play_tone(freq: Option<u32>, beat: Option<u32>) -> bool {
-        let _ = (freq, beat);
+    pub fn play_tone(freq: Option<u32>) -> bool {
+        let _ = freq;
         false
     }
 }
@@ -715,6 +716,8 @@ Screenshots funktionieren auch ohne.";
 
     /// Woher der Ton der nächsten Aufnahmen kommt (Selbsttests).
     pub mod test_sound {
+        use anyhow::{bail, Result};
+
         #[derive(Clone, Copy, PartialEq, Debug)]
         pub enum Mode {
             /// Wie bei Nutzern.
@@ -727,9 +730,10 @@ Screenshots funktionieren auch ohne.";
         pub fn set_mode(mode: Mode) {
             let _ = mode;
         }
-        /// Systemuhr (100 ns), in allen Programmen dieselbe.
-        pub fn now() -> i64 {
-            0
+        /// Spielt über das Standardgerät einen Dauerton und zu jeder vollen Sekunde einen Schlag, bis der Prozess endet.
+        pub fn play(freq: f64, beat: f64) -> Result<()> {
+            let _ = (freq, beat);
+            bail!("Ton nur unter Windows")
         }
         /// Gibt es ein Gerät, das Ton ausgibt?
         pub fn has_output() -> bool {

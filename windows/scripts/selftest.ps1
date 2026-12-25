@@ -3,7 +3,7 @@
 param(
   [string]$Exe = "target/release/knips.exe",
   [string]$Out = "shots",
-  [string[]]$Tests = @("detect", "output", "selection", "firstshot", "capture", "record", "track", "video", "perf", "hotkeys", "hotkeyrecord", "clipboard", "import", "overlay", "telemetry", "render", "ui", "links", "nomedia", "oldwin", "sharing", "storage", "safety", "quit", "cards", "update", "screens", "audio", "monitors")
+  [string[]]$Tests = @("detect", "output", "selection", "firstshot", "capture", "record", "track", "video", "perf", "hotkeys", "hotkeyrecord", "clipboard", "import", "overlay", "telemetry", "render", "ui", "links", "nomedia", "oldwin", "sharing", "storage", "safety", "quit", "cards", "update", "screens", "sound", "audio", "monitors")
 )
 # Auswahl als eine Zeichenkette („selection firstshot ui“ oder mit Kommas), z. B. aus der CI.
 if ($Tests.Count -eq 1 -and $Tests[0] -match "[\s,]") { $Tests = $Tests[0] -split "[\s,]+" | Where-Object { $_ } }
@@ -12,6 +12,7 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $exePath = (Resolve-Path $Exe).Path
 $summary = @()
 $failed = 0
+$card = $null
 foreach ($test in $Tests) {
   $dir = Join-Path (Resolve-Path $Out).Path $test
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -19,18 +20,22 @@ foreach ($test in $Tests) {
   $err = Join-Path (Resolve-Path $Out).Path "$test.err.log"
   $argList = @("--selftest", $test, "`"$dir`"")
   if ($test -eq "record") { $argList += "3" }
-  # audio nimmt in der CI auch von echten Geräten auf: Ein zweites Programm spielt dafür einen Ton ab. Ohne Soundkarte prüft
-  # der Test nur erzeugte Töne.
-  $player = $null
-  if ($test -eq "audio" -and $env:GITHUB_ACTIONS) {
+  # sound nimmt in der CI von echten Geräten auf: Ein zweites Programm spielt dafür einen Ton ab. audio prüft danach, was Knips
+  # sagt, wenn das Mikrofon nicht erlaubt ist. Ohne Soundkarte bleiben erzeugte Töne.
+  if ($test -in "sound", "audio" -and $env:GITHUB_ACTIONS -and $null -eq $card) {
     try {
       & (Join-Path $PSScriptRoot "sound-card.ps1")
+      $card = $true
       $env:KNIPS_TEST_TONE = "1030"
-      $player = Start-Process -FilePath $exePath -ArgumentList @("--selftest", "ton", "`"$dir`"", $env:KNIPS_TEST_TONE) -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $dir "ton.log")
-      Start-Sleep 3
     } catch {
+      $card = $false
       Write-Host "::warning::Keine virtuelle Soundkarte, echte Tongeräte bleiben ungeprüft: $_"
     }
+  }
+  $player = $null
+  if ($test -eq "sound" -and $card) {
+    $player = Start-Process -FilePath $exePath -ArgumentList @("--selftest", "ton", "`"$dir`"", $env:KNIPS_TEST_TONE) -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $dir "ton.log") -RedirectStandardError (Join-Path $dir "ton.err.log")
+    Start-Sleep 3
   }
   # monitors braucht einen zweiten Bildschirm. Ohne ihn hat der Test nichts zu prüfen.
   if ($test -eq "monitors" -and $env:GITHUB_ACTIONS) {
@@ -53,8 +58,8 @@ foreach ($test in $Tests) {
     $status = "FEHLER ($($p.ExitCode))"
   }
   if ($player) {
+    if ($player.HasExited) { Write-Host "::warning::Das andere Programm spielt keinen Ton: $(Get-Content (Join-Path $dir "ton.log") -ErrorAction SilentlyContinue | Select-Object -Last 1)" }
     Stop-Process -Id $player.Id -Force -ErrorAction SilentlyContinue
-    Remove-Item Env:KNIPS_TEST_TONE
   }
   if ($status -ne "OK") { $failed++ }
   $line = "{0,-10} {1,-20} {2,6:N1} s" -f $test, $status, $sw.Elapsed.TotalSeconds

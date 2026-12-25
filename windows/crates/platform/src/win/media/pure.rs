@@ -48,6 +48,21 @@ pub fn unpack(v: u64) -> (u32, u32) {
     ((v >> 32) as u32, v as u32)
 }
 
+/// Sichtbarer Teil eines dekodierten Bildes: x, y, Breite, Höhe. H.264 speichert Blöcke von 16 Pixeln. Geht eine Kante
+/// nicht auf, gibt der Decoder die Auffüllung mit aus (1920 × 1088 statt 1920 × 1080). Was zu sehen sein soll, steht im
+/// Ausschnitt des Videotyps (`aperture`), sonst in der Größe aus der Datei (`stored`).
+pub fn visible_part(decoded: (u32, u32), aperture: Option<(u32, u32, u32, u32)>, stored: Option<(u32, u32)>) -> (u32, u32, u32, u32) {
+    let (w, h) = decoded;
+    let whole = (0, 0, w, h);
+    // Fehlt mehr als ein Block (HEVC: bis 64), ist es keine Auffüllung.
+    let padded = |vw: u32, vh: u32| vw > 0 && vh > 0 && vw <= w && vh <= h && w - vw < 64 && h - vh < 64;
+    aperture
+        .filter(|&(x, y, vw, vh)| padded(vw, vh) && x <= w - vw && y <= h - vh)
+        .filter(|&part| part != whole)
+        .or_else(|| stored.filter(|&(vw, vh)| padded(vw, vh)).map(|(vw, vh)| (0, 0, vw, vh)))
+        .unwrap_or(whole)
+}
+
 /// Breite/Höhe für das GIF: `min(width, video_w)`, Seitenverhältnis bleibt, mindestens 1.
 pub fn fit_width(vw: u32, vh: u32, max_w: u32) -> (u32, u32) {
     let w = max_w.min(vw).max(1);
@@ -224,48 +239,6 @@ pub fn end_time(stop_rel: i64, last_pts: i64, interval: i64) -> i64 {
         last_pts + interval
     } else {
         stop_rel.max(last_pts + interval.min(gap.max(1)))
-    }
-}
-
-// ───────────────────────── Mikrofon-Zeit ─────────────────────────
-
-/// Bildet Zeitstempel des Mikrofons auf die Videozeit ab (0 = erstes Videobild).
-/// Passen die Zeitstempel zur Systemuhr (QPC), werden sie direkt verwendet, sonst zählt die
-/// Ankunftszeit des ersten Blocks und danach die Blocklängen.
-#[derive(Default)]
-pub struct AudioClock {
-    mode: Option<AudioMode>,
-}
-
-enum AudioMode {
-    Direct,
-    Arrival { base: i64, acc: i64 },
-}
-
-impl AudioClock {
-    /// `ts`/`dur` des Blocks, `now` = Systemzeit beim Eintreffen, `video_first` = Systemzeit des
-    /// ersten Videobildes (alles 100 ns). `None` = Block verwerfen (vor Aufnahmebeginn).
-    pub fn map(&mut self, ts: i64, dur: i64, now: i64, video_first: i64) -> Option<i64> {
-        let mode = self.mode.get_or_insert_with(|| {
-            if (ts - now).abs() < 3 * TICKS {
-                AudioMode::Direct
-            } else {
-                AudioMode::Arrival { base: now - dur - video_first, acc: 0 }
-            }
-        });
-        let pts = match mode {
-            AudioMode::Direct => ts - video_first,
-            AudioMode::Arrival { base, acc } => {
-                let p = *base + *acc;
-                *acc += dur;
-                p
-            }
-        };
-        if pts + dur <= 0 {
-            None
-        } else {
-            Some(pts.max(0))
-        }
     }
 }
 
@@ -489,6 +462,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn padding_of_the_decoder_stays_out() {
+        // Der Typ nennt den Ausschnitt selbst.
+        assert_eq!(visible_part((1920, 1088), Some((0, 0, 1920, 1080)), None), (0, 0, 1920, 1080));
+        assert_eq!(visible_part((704, 512), Some((2, 4, 700, 500)), Some((700, 500))), (2, 4, 700, 500));
+        // Ohne Ausschnitt (oder mit einem, der alles meint) zählt die Größe aus der Datei.
+        assert_eq!(visible_part((704, 512), None, Some((700, 500))), (0, 0, 700, 500));
+        assert_eq!(visible_part((704, 512), Some((0, 0, 704, 512)), Some((700, 500))), (0, 0, 700, 500));
+        assert_eq!(visible_part((1280, 720), Some((0, 0, 1280, 720)), Some((1280, 720))), (0, 0, 1280, 720));
+        // Angaben, die nicht passen können, ändern nichts.
+        assert_eq!(visible_part((704, 512), Some((8, 0, 700, 500)), None), (0, 0, 704, 512));
+        assert_eq!(visible_part((704, 512), Some((0, 0, 0, 0)), Some((0, 0))), (0, 0, 704, 512));
+        assert_eq!(visible_part((1920, 1080), None, Some((640, 360))), (0, 0, 1920, 1080));
+        assert_eq!(visible_part((640, 360), None, Some((1920, 1080))), (0, 0, 640, 360));
+    }
+
+    #[test]
     fn bitrate_wie_mac() {
         assert_eq!(bitrate(1920, 1080, 30, false), 5_598_720);
         assert_eq!(bitrate(1920, 1080, 30, true), 3_110_400);
@@ -606,26 +595,6 @@ mod tests {
         assert_eq!(end_time(3 * TICKS, 4 * TICKS, 333_333), 4 * TICKS + 333_333);
         // Stopp unmittelbar nach dem letzten Bild: mindestens ein (hier kürzeres) Stück
         assert_eq!(end_time(4 * TICKS + 10, 4 * TICKS, 333_333), 4 * TICKS + 10);
-    }
-
-    #[test]
-    fn mikrofon_zeit() {
-        let first = 100 * TICKS;
-        let mut c = AudioClock::default();
-        // Direkt: Block beginnt 1 s nach dem ersten Bild
-        assert_eq!(c.map(101 * TICKS, 100_000, 101 * TICKS + 50, first), Some(TICKS));
-        // Block komplett vor dem ersten Bild → verworfen
-        let mut c = AudioClock::default();
-        assert_eq!(c.map(99 * TICKS, 100_000, 99 * TICKS, first), None);
-        // Block über dem Anfang → ab 0
-        let mut c = AudioClock::default();
-        assert_eq!(c.map(first - 50_000, 100_000, first + 10, first), Some(0));
-        // Fremde Zeitbasis → Ankunftszeit
-        let mut c = AudioClock::default();
-        let a = c.map(5, 100_000, first + TICKS, first).unwrap();
-        assert_eq!(a, TICKS - 100_000);
-        let b = c.map(100_005, 100_000, first + TICKS + 100_000, first).unwrap();
-        assert_eq!(b, TICKS);
     }
 
     fn solid(w: usize, h: usize, b: u8, g: u8, r: u8) -> Vec<u8> {

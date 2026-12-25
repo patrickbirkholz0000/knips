@@ -103,6 +103,47 @@ pub fn vfr_export(out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Videos sind in Blöcken von 16 Pixeln gespeichert. Geht eine Kante nicht auf (1080 = 67,5 Blöcke), gibt der Decoder den Rest
+/// mit aus. Er darf nirgends auftauchen: Vorschau, Export und GIF zeigen genau das Bild, Punkt für Punkt an seiner Stelle.
+pub fn exact_size(out: &Path) -> Result<()> {
+    let cancel = AtomicBool::new(false);
+    for (w, h) in [(700u32, 500u32), (1920, 1080)] {
+        // Rechter und unterer Rand in eigener Farbe: Er muss ganz außen liegen.
+        let mut still = pattern(w, h, 5);
+        for (x, y, p) in still.enumerate_pixels_mut() {
+            if x + 6 >= w || y + 6 >= h {
+                *p = image::Rgba([190, 60, 20, 255]);
+            }
+        }
+        let src = out.join(format!("video-{w}x{h}.mp4"));
+        media::write_test_video(&src, w, h, 30, 20, false, &mut |_| still.clone())?;
+        let doc = VideoDocument { redactions: vec![VideoRedaction::new(Rect::new(40.0, 30.0, 120.0, 50.0), 0.0, 1.0, RedactStyle::Solid)], ..Default::default() };
+        let dst = out.join(format!("video-{w}x{h}-export.mp4"));
+        media::export_mp4(&src, &dst, &doc, 1.0, &mut |_| {}, &cancel)?;
+        for (name, path) in [("gelesen", &src), ("exportiert", &dst)] {
+            let info = media::probe(path)?;
+            let frame = FrameReader::open(path, None)?.frame_at(0.3)?.context("kein Bild")?;
+            // Unter dem Balken vergleichen; der Rand zählt mit.
+            let off = diff(&frame, &still, 100);
+            println!("{w}×{h} {name}: Datei {}×{}, Bild {}×{}, Abweichung {off:.1}", info.width, info.height, frame.width(), frame.height());
+            if (info.width, info.height) != (w, h) || frame.dimensions() != (w, h) {
+                bail!("{name}: {}×{} statt {w}×{h}", frame.width(), frame.height());
+            }
+            if off > 5.0 {
+                bail!("{name}: Bild verschoben oder gestaucht (Abweichung {off:.1})");
+            }
+        }
+        let gif = out.join(format!("video-{w}x{h}.gif"));
+        let size = media::export_gif(&src, &gif, &VideoDocument::default(), 1.0, 5, 350, &mut |_| {}, &cancel)?;
+        let want = (350, (350.0 * h as f64 / w as f64).round() as u32);
+        if size != want {
+            bail!("GIF {size:?} statt {want:?}");
+        }
+        let _ = std::fs::remove_file(&gif);
+    }
+    Ok(())
+}
+
 /// Bewegt die Maus im Kreis, solange er lebt — erzeugt Bildänderungen für die Aufnahme (`record`).
 pub struct MouseMover {
     run: Arc<AtomicBool>,
@@ -236,6 +277,7 @@ pub fn nomedia(app: &AppHandle, out: &Path) -> Result<()> {
         show_cursor: true,
         show_clicks: false,
         microphone: false,
+        system_audio: false,
         hevc: false,
         path: tmp.clone(),
     };

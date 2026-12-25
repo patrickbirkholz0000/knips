@@ -64,6 +64,8 @@ impl Cards {
     }
 
     pub fn show(&self, item: CaptureItem, monitor: Monitor) {
+        // `monitor` stammt vom Beginn der Aufnahme. Endet sie, weil sich der Bildschirm geändert hat, gilt der von jetzt.
+        let monitor = monitors::current(&monitor).unwrap_or_else(monitors::at_cursor);
         let (w, h) = monitor.work_points();
         let (rows, columns) = cards::grid(w, h);
         {

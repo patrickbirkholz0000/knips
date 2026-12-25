@@ -38,42 +38,45 @@ fn remove(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-type AudioBlock = (i64, i64, windows::Win32::Media::MediaFoundation::IMFSample);
+/// Der Ton der Quelle, auf den behaltenen Abschnitt geschnitten. Gezählt wird in Werten je Kanal.
+struct Soundtrack {
+    reader: AudioReader,
+    /// Abschnitt in der Quelle.
+    start: i64,
+    len: i64,
+    /// Gelesen, aber noch nicht dran (Stelle im Ausgang).
+    pending: Option<(i64, Vec<i16>)>,
+    done: bool,
+}
 
-/// Schreibt Tonblöcke im Bereich `[start_t, end_t)` mit auf den Exportanfang verschobener Zeit.
-/// Mit `limit` (Zeit im Ausgang) hält sie an, sobald ein Block darüber liegt (der Block bleibt in
-/// `pending`). Liefert `true`, wenn der Ton zu Ende ist.
-fn pump_audio(
-    a: &AudioReader,
-    writer: &Mp4Writer,
-    pending: &mut Option<AudioBlock>,
-    start_t: i64,
-    end_t: i64,
-    limit: Option<i64>,
-) -> Result<bool> {
-    loop {
-        let item = match pending.take() {
-            Some(p) => Some(p),
-            None => a.next()?,
-        };
-        let Some((ts, dur, sample)) = item else { return Ok(true) };
-        if ts >= end_t {
-            return Ok(true);
+impl Soundtrack {
+    /// Schreibt, was bis `limit` (Stelle im Ausgang) beginnt; `None` = den Rest, mit Stille bis ans Ende.
+    fn pump(&mut self, writer: &mut Mp4Writer, limit: Option<i64>) -> Result<()> {
+        let channels = self.reader.spec.channels as usize;
+        while !self.done {
+            let next = match self.pending.take() {
+                Some(block) => Some(block),
+                None => self.reader.next()?.map(|(at, pcm)| (at - self.start, pcm)),
+            };
+            let Some((at, pcm)) = next.filter(|(at, _)| *at < self.len) else {
+                self.done = true;
+                break;
+            };
+            if limit.is_some_and(|l| at > l) {
+                self.pending = Some((at, pcm));
+                return Ok(());
+            }
+            // Genau auf den Abschnitt schneiden.
+            let count = (pcm.len() / channels) as i64;
+            let (from, to) = ((-at).clamp(0, count), (self.len - at).clamp(0, count));
+            if from < to {
+                writer.write_pcm(at + from, &pcm[from as usize * channels..to as usize * channels])?;
+            }
         }
-        if ts + dur <= start_t {
-            continue;
+        if limit.is_none() {
+            writer.pad_audio(self.len)?;
         }
-        let rel = (ts - start_t).max(0);
-        if limit.is_some_and(|l| rel > l) {
-            *pending = Some((ts, dur, sample));
-            return Ok(false);
-        }
-        // SAFETY: Die Probe gehört uns; Zeit und Dauer werden nur gesetzt.
-        unsafe {
-            sample.SetSampleTime(rel).ctx("Tonzeit")?;
-            sample.SetSampleDuration(dur).ctx("Tondauer")?;
-        }
-        writer.write_audio(&sample)?;
+        Ok(())
     }
 }
 
@@ -119,23 +122,24 @@ fn export_mp4_inner(
     let mut frames = FrameReader::open(src, None)?;
     let mut audio = if info.has_audio { AudioReader::open(src) } else { None };
     let mut without_sound = (info.has_audio && audio.is_none()).then_some("Windows konnte die Tonspur der Aufnahme nicht lesen.");
+    let audio_spec = audio.as_ref().map(|a| a.spec);
     if let Some(a) = &audio {
         a.seek(pure::secs_to_ticks(start))?;
     }
 
     let hevc = info.hevc && hevc_encoder_available();
     let spec = VideoSpec { w: ew, h: eh, fps, hevc, bitrate: pure::export_bitrate(ew, eh, fps, hevc), hardware: true };
-    let created = Mp4Writer::create_with_fallback(dst, &spec, audio.as_ref().map(|a| &a.pcm))?;
+    let created = Mp4Writer::create_with_fallback(dst, &spec, audio_spec)?;
     if audio.is_some() && !created.audio {
         audio = None;
         without_sound = Some("Windows konnte die Tonspur nicht schreiben (AAC-Encoder fehlt).");
     }
-    let writer = created.writer;
-
-    let start_t = pure::secs_to_ticks(start);
-    let end_t = pure::secs_to_ticks(end);
-    let mut pending_audio: Option<AudioBlock> = None;
-    let mut audio_done = audio.is_none();
+    let mut writer = created.writer;
+    let mut soundtrack = audio.map(|reader| {
+        let rate = reader.spec.rate as f64;
+        let len = (pure::ticks_to_secs(pure::cfr_pts(count, fps)) * rate).round() as i64;
+        Soundtrack { reader, start: (start * rate).round() as i64, len, pending: None, done: false }
+    });
     let mut nv12 = Vec::new();
     let max_backlog = pure::max_backlog(ew as usize, eh as usize);
 
@@ -156,14 +160,15 @@ fn export_mp4_inner(
         writer.write_video(&nv12, pts, dur)?;
 
         // Ton bis eine Sekunde über das aktuelle Bild hinaus schreiben (Verschachtelung).
-        if let (Some(a), false) = (&audio, audio_done) {
-            audio_done = pump_audio(a, &writer, &mut pending_audio, start_t, end_t, Some(pts + pure::TICKS))?;
+        if let Some(s) = &mut soundtrack {
+            let ahead = ((pure::ticks_to_secs(pts) + 1.0) * s.reader.spec.rate as f64) as i64;
+            s.pump(&mut writer, Some(ahead))?;
         }
         progress(((i + 1) as f64 / count as f64).min(0.99));
     }
     // Restlichen Ton schreiben.
-    if let (Some(a), false) = (&audio, audio_done) {
-        pump_audio(a, &writer, &mut pending_audio, start_t, end_t, None)?;
+    if let Some(s) = &mut soundtrack {
+        s.pump(&mut writer, None)?;
     }
     if cancel.load(Ordering::Relaxed) {
         bail!(CANCELLED);

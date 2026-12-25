@@ -10,6 +10,7 @@ use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 
 use super::pure;
 use super::util::*;
+use super::writer::AudioSpec;
 use super::VideoInfo;
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -31,6 +32,26 @@ fn open_reader(path: &Path, video_processing: bool) -> Result<IMFSourceReader> {
             attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).ctx("Videoverarbeitung")?;
         }
         MFCreateSourceReaderFromURL(windows::core::PCWSTR(url.as_ptr()), &attrs).ctx("Video öffnen")
+    }
+}
+
+/// Bildformat des Readers. Der Decoder gibt mehr aus, als zu sehen ist, wenn eine Kante kein Vielfaches von 16 ist
+/// (`pure::visible_part`). Oft meldet er das erst mit dem ersten Bild.
+#[derive(Clone, Copy)]
+struct Picture {
+    decoded: (u32, u32),
+    /// x, y, Breite, Höhe
+    visible: (u32, u32, u32, u32),
+}
+
+impl Picture {
+    fn of(t: &IMFMediaType, stored: Option<(u32, u32)>) -> Option<Self> {
+        let decoded = get_size(t)?;
+        Some(Self { decoded, visible: pure::visible_part(decoded, get_aperture(t), stored) })
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.visible.2, self.visible.3)
     }
 }
 
@@ -63,12 +84,12 @@ fn meta(reader: &IMFSourceReader) -> Result<VideoMeta> {
     }
 }
 
-/// Reader mit RGB32-Ausgabe auf dem Videostrom (nur Video gewählt). Liefert Reader und echte Größe.
-fn open_rgb(path: &Path) -> Result<(IMFSourceReader, VideoMeta)> {
+/// Reader mit RGB32-Ausgabe auf dem Videostrom (nur Video gewählt). `VideoMeta` nennt die sichtbare Größe.
+fn open_rgb(path: &Path) -> Result<(IMFSourceReader, VideoMeta, Picture)> {
     let reader = open_reader(path, true)?;
     let mut m = meta(&reader)?;
     // SAFETY: Typ-Objekte lokal; Reader gültig.
-    unsafe {
+    let picture = unsafe {
         reader.SetStreamSelection(ALL, false).ctx("Ströme abwählen")?;
         reader.SetStreamSelection(VIDEO, true).ctx("Videostrom wählen")?;
         let t = new_type()?;
@@ -76,15 +97,10 @@ fn open_rgb(path: &Path) -> Result<(IMFSourceReader, VideoMeta)> {
         t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).ctx("Typ")?;
         reader.SetCurrentMediaType(VIDEO, None, &t).ctx("RGB32 wählen")?;
         let cur = reader.GetCurrentMediaType(VIDEO).ctx("Videotyp")?;
-        if let Some((w, h)) = get_size(&cur) {
-            m.w = w;
-            m.h = h;
-        }
-    }
-    if m.w == 0 || m.h == 0 {
-        bail!("Videogröße unbekannt");
-    }
-    Ok((reader, m))
+        Picture::of(&cur, Some((m.w, m.h))).ok_or_else(|| anyhow!("Videogröße unbekannt"))?
+    };
+    (m.w, m.h) = picture.size();
+    Ok((reader, m, picture))
 }
 
 fn current_stride(reader: &IMFSourceReader) -> Option<i32> {
@@ -161,7 +177,7 @@ fn sample_times(path: &Path, limit: usize) -> Result<Vec<i64>> {
 /// Bildrate, die Angabe im MP4 ist nur der Durchschnitt.
 pub fn probe(path: &Path) -> Result<VideoInfo> {
     let _com = enter()?;
-    let (_r, m) = open_rgb(path)?;
+    let (_r, m, _) = open_rgb(path)?;
     let fps = effective_fps_cached(path, m.fps);
     Ok(VideoInfo { duration: m.duration, width: m.w, height: m.h, fps, hevc: m.hevc, has_audio: m.has_audio })
 }
@@ -175,8 +191,7 @@ struct Cur {
 /// Bilder aus einem Video lesen, optional verkleinert (längste Kante ≤ `max_size`).
 pub struct FrameReader {
     reader: IMFSourceReader,
-    w: u32,
-    h: u32,
+    picture: Picture,
     max_size: Option<u32>,
     cur: Option<Cur>,
     ahead: Option<(i64, IMFSample)>,
@@ -195,8 +210,8 @@ unsafe impl Send for FrameReader {}
 impl FrameReader {
     pub fn open(path: &Path, max_size: Option<u32>) -> Result<Self> {
         let _com = enter()?;
-        let (reader, m) = open_rgb(path)?;
-        let mut me = Self { reader, w: m.w, h: m.h, max_size, cur: None, ahead: None, eos: false, base: 0 };
+        let (reader, _, picture) = open_rgb(path)?;
+        let mut me = Self { reader, picture, max_size, cur: None, ahead: None, eos: false, base: 0 };
         match me.read_next()? {
             Some((ts, sample)) => {
                 if ts > 0 && ts <= MAX_BASE {
@@ -210,7 +225,7 @@ impl FrameReader {
     }
 
     pub(super) fn size(&self) -> (u32, u32) {
-        (self.w, self.h)
+        self.picture.size()
     }
 
     /// Nächste Probe des Videostroms: `None` am Ende. Proben ohne Inhalt (Lücken) werden übersprungen.
@@ -226,9 +241,8 @@ impl FrameReader {
             }
             if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
                 // SAFETY: Lesezugriff.
-                if let Some((w, h)) = unsafe { self.reader.GetCurrentMediaType(VIDEO) }.ok().and_then(|t| get_size(&t)) {
-                    self.w = w;
-                    self.h = h;
+                if let Some(picture) = unsafe { self.reader.GetCurrentMediaType(VIDEO) }.ok().and_then(|t| Picture::of(&t, Some(self.size()))) {
+                    self.picture = picture;
                 }
             }
             if let Some(s) = sample {
@@ -271,10 +285,11 @@ impl FrameReader {
         }
         let Some(cur) = self.cur.as_mut() else { return Ok(None) };
         if cur.img.is_none() {
-            let (w, h) = (self.w as usize, self.h as usize);
+            let (w, h) = (self.picture.decoded.0 as usize, self.picture.decoded.1 as usize);
             let stride = current_stride(&self.reader);
             let bgra = sample_to_bgra(&cur.sample, w, h, stride)?;
-            cur.img = Some(imageops::from_bgra(self.w, self.h, w * 4, &bgra, true));
+            let (x, y, vw, vh) = self.picture.visible;
+            cur.img = Some(imageops::from_bgra(vw, vh, w * 4, &bgra[(y as usize * w + x as usize) * 4..], true));
         }
         let img = cur.img.as_ref().ok_or_else(|| anyhow!("Bild fehlt"))?;
         Ok(Some(match self.max_size {
@@ -321,12 +336,10 @@ pub fn thumbnail(path: &Path, max_pixel: u32) -> Result<RgbaImage> {
 
 // ───────────────────────── Ton für den Export ─────────────────────────
 
+/// Liest die Tonspur als PCM, 16 Bit.
 pub(super) struct AudioReader {
     reader: IMFSourceReader,
-    /// PCM-Typ (16 Bit), wie er aus dem Reader kommt — Eingangstyp für den Schreiber.
-    pub pcm: IMFMediaType,
-    pub rate: u32,
-    pub block: u32,
+    pub spec: AudioSpec,
 }
 
 // SAFETY: wie `FrameReader`.
@@ -353,19 +366,13 @@ impl AudioReader {
             let ch = native.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(1).clamp(1, 2);
             reader.SetStreamSelection(ALL, false).ctx("Ströme abwählen")?;
             reader.SetStreamSelection(AUDIO, true).ctx("Tonstrom wählen")?;
-            let t = new_type()?;
-            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ctx("Typ")?;
-            t.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).ctx("Typ")?;
-            t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).ctx("Typ")?;
-            t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate).ctx("Typ")?;
-            t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch).ctx("Typ")?;
-            t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, ch * 2).ctx("Typ")?;
-            t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * ch * 2).ctx("Typ")?;
-            reader.SetCurrentMediaType(AUDIO, None, &t).ctx("PCM wählen")?;
+            reader.SetCurrentMediaType(AUDIO, None, &pcm_type(rate, ch)?).ctx("PCM wählen")?;
             let pcm = reader.GetCurrentMediaType(AUDIO).ctx("Tontyp")?;
-            let rate = pcm.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(rate);
-            let block = pcm.GetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT).unwrap_or(ch * 2).max(1);
-            Ok(Some(Self { reader, pcm, rate, block }))
+            let spec = AudioSpec {
+                rate: pcm.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(rate).max(1),
+                channels: pcm.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(ch).max(1),
+            };
+            Ok(Some(Self { reader, spec }))
         }
     }
 
@@ -375,8 +382,8 @@ impl AudioReader {
         unsafe { self.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &pv) }.ctx("Springen im Ton")
     }
 
-    /// Nächster Tonblock (Zeit in Quellzeit, Dauer berechnet aus der Länge). `None` am Ende.
-    pub fn next(&self) -> Result<Option<(i64, i64, IMFSample)>> {
+    /// Nächster Tonblock: Stelle in der Quelle (Werte je Kanal) und Werte, verschränkt. `None` am Ende.
+    pub fn next(&self) -> Result<Option<(i64, Vec<i16>)>> {
         loop {
             let mut flags = 0u32;
             let mut ts = 0i64;
@@ -387,14 +394,42 @@ impl AudioReader {
                 bail!("Lesefehler im Ton");
             }
             if let Some(s) = sample {
-                // SAFETY: Lesezugriff.
-                let bytes = unsafe { s.GetTotalLength() }.unwrap_or(0) as i64;
-                let dur = bytes / self.block as i64 * pure::TICKS / self.rate.max(1) as i64;
-                return Ok(Some((ts, dur, s)));
+                // SAFETY: Die Probe gehört uns, gelesen wird nur der gesperrte Puffer.
+                let buffer = unsafe { s.ConvertToContiguousBuffer() }.ctx("Ton lesen")?;
+                let pcm = Locked::new(&buffer)?.bytes().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+                let start = (ts as f64 * self.spec.rate as f64 / pure::TICKS as f64).round() as i64;
+                return Ok(Some((start, pcm)));
             }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                 return Ok(None);
             }
         }
     }
+}
+
+/// Die ganze Tonspur eines Videos (Selbsttests).
+#[cfg(feature = "dev")]
+pub struct DecodedSound {
+    pub rate: u32,
+    pub channels: u32,
+    /// Wann der erste Wert im Video kommt (Werte je Kanal).
+    pub start: i64,
+    /// Verschränkt.
+    pub pcm: Vec<i16>,
+}
+
+/// `None`: Das Video hat keine Tonspur.
+#[cfg(feature = "dev")]
+pub fn read_sound(path: &Path) -> Result<Option<DecodedSound>> {
+    let _com = enter()?;
+    let Some(reader) = AudioReader::try_open(path)? else { return Ok(None) };
+    let AudioSpec { rate, channels } = reader.spec;
+    let mut sound = DecodedSound { rate, channels, start: 0, pcm: Vec::new() };
+    while let Some((start, pcm)) = reader.next()? {
+        if sound.pcm.is_empty() {
+            sound.start = start;
+        }
+        sound.pcm.extend(pcm);
+    }
+    Ok(Some(sound))
 }

@@ -173,6 +173,7 @@ export interface Settings {
   recordingShowCursor: boolean;
   recordingCountdown: boolean;
   recordingMicrophone: boolean;
+  recordingSystemAudio: boolean;
   recordingAtScreenSize: boolean;
   recordingHevc: boolean;
   recordingShowClicks: boolean;
@@ -279,6 +280,9 @@ export interface RecordingState {
   countdown: number;
   /** Sekunden seit Aufnahmebeginn. */
   elapsed: number;
+  /** Was gerade mit aufnimmt. */
+  microphone: boolean;
+  systemAudio: boolean;
 }
 
 export interface ScrollState {

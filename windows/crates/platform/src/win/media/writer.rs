@@ -1,5 +1,5 @@
 //! MP4-Schreiber (IMFSinkWriter): H.264 (High) oder HEVC, optional AAC-Tonspur.
-//! Eingang ist NV12 im Arbeitsspeicher, Zeiten in 100 ns.
+//! Eingang ist NV12 im Arbeitsspeicher, Zeiten in 100 ns; Ton als PCM (16 Bit), gezählt in Werten je Kanal.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,12 +23,31 @@ pub struct VideoSpec {
     pub hardware: bool,
 }
 
+/// Die Tonspur, wie sie hineinkommt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AudioSpec {
+    pub rate: u32,
+    pub channels: u32,
+}
+
+struct AudioTrack {
+    stream: u32,
+    spec: AudioSpec,
+    /// Bis hierhin ist der Ton geschrieben (Werte je Kanal).
+    next: i64,
+    /// Ton vom Anfang, solange der Schreiber noch einmal neu beginnen könnte (`keep_audio`).
+    kept: Option<Vec<(i64, Vec<i16>)>>,
+}
+
 pub struct Mp4Writer {
     sw: IMFSinkWriter,
     video: u32,
-    audio: Option<u32>,
+    audio: Option<AudioTrack>,
     done: bool,
 }
+
+/// So viel Ton hebt `keep_audio` höchstens auf (Sekunden).
+const KEEP_SECS: i64 = 60;
 
 // SAFETY: Der Schreiber wird nur hinter einem Mutex von mehreren Threads benutzt; die
 // Media-Foundation-Objekte sind MTA-fähig.
@@ -45,7 +64,7 @@ impl Mp4Writer {
     /// Legt den Schreiber an. Reihenfolge der Ausweichstufen: gewünschter Codec mit Hardware →
     /// gleicher Codec ohne Hardware → H.264 mit Hardware → H.264 ohne Hardware. Schlägt nur die
     /// Tonspur fehl, wird ohne Ton geschrieben (`audio == false`).
-    pub fn create_with_fallback(path: &Path, spec: &VideoSpec, audio_in: Option<&IMFMediaType>) -> Result<Created> {
+    pub fn create_with_fallback(path: &Path, spec: &VideoSpec, audio_in: Option<AudioSpec>) -> Result<Created> {
         let mut tries: Vec<(bool, bool)> = Vec::new();
         for hevc in [spec.hevc, false] {
             for hw in [spec.hardware, false] {
@@ -81,7 +100,7 @@ impl Mp4Writer {
         Err(last)
     }
 
-    pub fn create(path: &Path, spec: &VideoSpec, audio_in: Option<&IMFMediaType>) -> Result<Self> {
+    pub fn create(path: &Path, spec: &VideoSpec, audio_in: Option<AudioSpec>) -> Result<Self> {
         let url = wide(path);
         let attrs = new_attrs(4)?;
         // SAFETY: Alle Zeiger stammen von lokalen, lebenden Objekten; `url` ist nullterminiert und
@@ -126,7 +145,7 @@ impl Mp4Writer {
             }
 
             let audio = match audio_in {
-                Some(pcm) => Some(add_aac(&sw, pcm)?),
+                Some(spec) => Some(AudioTrack { stream: add_aac(&sw, spec)?, spec, next: 0, kept: None }),
                 None => None,
             };
             sw.BeginWriting().ctx("Schreiben starten")?;
@@ -166,11 +185,56 @@ impl Mp4Writer {
         }
     }
 
-    /// Tonprobe (PCM, Zeit bereits auf Videozeit abgebildet).
-    pub fn write_audio(&self, sample: &IMFSample) -> Result<()> {
-        let Some(idx) = self.audio else { return Ok(()) };
+    /// Ton ab `start` (Werte je Kanal ab dem ersten Bild), 16 Bit verschränkt. Der AAC-Encoder reiht aneinander, was er
+    /// bekommt, und übergeht Lücken in den Zeiten: Fehlt davor etwas, kommt Stille hin, was doppelt ist, fällt weg.
+    pub fn write_pcm(&mut self, start: i64, pcm: &[i16]) -> Result<()> {
+        let Some(track) = &mut self.audio else { return Ok(()) };
+        let channels = track.spec.channels as usize;
+        if let Some(kept) = &mut track.kept {
+            if start < KEEP_SECS * track.spec.rate as i64 {
+                kept.push((start, pcm.to_vec()));
+            }
+        }
+        let overlap = (track.next - start).max(0) as usize * channels;
+        let Some(pcm) = pcm.get(overlap..).filter(|p| !p.is_empty()) else { return Ok(()) };
+        self.pad_audio(start)?;
+        self.append(pcm)
+    }
+
+    /// Stille, bis der Ton bei `until` steht (Werte je Kanal).
+    pub fn pad_audio(&mut self, until: i64) -> Result<()> {
+        while let Some(track) = &self.audio {
+            let missing = (until - track.next).min(track.spec.rate as i64);
+            if missing <= 0 {
+                break;
+            }
+            self.append(&vec![0i16; missing as usize * track.spec.channels as usize])?;
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, pcm: &[i16]) -> Result<()> {
+        let Some(track) = &mut self.audio else { return Ok(()) };
+        let rate = track.spec.rate as i128;
+        let time = |frame: i64| (frame as i128 * pure::TICKS as i128 / rate) as i64;
+        let end = track.next + (pcm.len() / track.spec.channels as usize) as i64;
+        let bytes: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let sample = make_sample(&bytes, time(track.next), time(end) - time(track.next))?;
+        track.next = end;
         // SAFETY: gültiger Strom-Index und Probe.
-        unsafe { self.sw.WriteSample(idx, sample) }.ctx("Ton schreiben")
+        unsafe { self.sw.WriteSample(track.stream, &sample) }.ctx("Ton schreiben")
+    }
+
+    /// Den Ton vom Anfang aufheben (`true`) oder vergessen: Beginnt der Schreiber gleich noch einmal ohne Hardware, darf er
+    /// nicht fehlen.
+    pub fn keep_audio(&mut self, keep: bool) {
+        if let Some(track) = &mut self.audio {
+            track.kept = keep.then(Vec::new);
+        }
+    }
+
+    pub fn take_kept_audio(&mut self) -> Vec<(i64, Vec<i16>)> {
+        self.audio.as_mut().and_then(|t| t.kept.take()).unwrap_or_default()
     }
 
     /// Schließt die MP4-Datei ab (Index schreiben).
@@ -181,12 +245,11 @@ impl Mp4Writer {
     }
 }
 
-/// AAC-Ausgangstyp aus dem PCM-Eingang (Rate/Kanäle übernehmen), Strom hinzufügen.
-unsafe fn add_aac(sw: &IMFSinkWriter, pcm: &IMFMediaType) -> Result<u32> {
-    // SAFETY (gesamte Funktion): nur Attribut-Lese-/Schreibzugriffe auf gültigen Objekten.
+/// Tonstrom hinzufügen: hinein PCM, in der Datei AAC mit gleicher Rate und Kanalzahl.
+unsafe fn add_aac(sw: &IMFSinkWriter, spec: AudioSpec) -> Result<u32> {
+    let AudioSpec { rate, channels: ch } = spec;
+    // SAFETY (gesamte Funktion): nur Attribut-Zugriffe auf gültigen Objekten.
     unsafe {
-        let rate = pcm.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).ctx("Abtastrate")?;
-        let ch = pcm.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).ctx("Kanäle")?;
         let out = new_type()?;
         out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ctx("Audio-Typ")?;
         out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC).ctx("AAC")?;
@@ -199,7 +262,7 @@ unsafe fn add_aac(sw: &IMFSinkWriter, pcm: &IMFMediaType) -> Result<u32> {
         out.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0).ctx("AAC-Nutzlast")?;
         out.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29).ctx("AAC-Profil")?;
         let idx = sw.AddStream(&out).ctx("Tonspur")?;
-        sw.SetInputMediaType(idx, pcm, None::<&IMFAttributes>).ctx("Toneingang")?;
+        sw.SetInputMediaType(idx, &pcm_type(rate, ch)?, None::<&IMFAttributes>).ctx("Toneingang")?;
         Ok(idx)
     }
 }

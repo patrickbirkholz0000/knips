@@ -238,6 +238,8 @@ pub struct Settings {
     pub recording_show_cursor: bool,
     pub recording_countdown: bool,
     pub recording_microphone: bool,
+    /// Computerton: was andere Programme abspielen, etwa die Stimme im Videocall.
+    pub recording_system_audio: bool,
     /// Videos in Bildschirmgröße (1×) statt voller Auflösung.
     pub recording_at_screen_size: bool,
     pub recording_hevc: bool,
@@ -283,7 +285,7 @@ pub const EDITOR_TOOLS: [&str; 10] = ["select", "arrow", "rectangle", "ellipse",
 
 /// Felder, die das Einstellungsfenster über `set_settings` ändern darf. Alles andere (Kürzel, interne
 /// Merker, Nutzungsstatistik) ändert nur Rust selbst.
-pub const SETTINGS_WINDOW_FIELDS: [&str; 27] = [
+pub const SETTINGS_WINDOW_FIELDS: [&str; 28] = [
     "saveFolder",
     "copyToClipboard",
     "showQuickAccess",
@@ -295,6 +297,7 @@ pub const SETTINGS_WINDOW_FIELDS: [&str; 27] = [
     "recordingShowCursor",
     "recordingCountdown",
     "recordingMicrophone",
+    "recordingSystemAudio",
     "recordingAtScreenSize",
     "recordingHevc",
     "recordingShowClicks",
@@ -493,6 +496,7 @@ impl Default for Settings {
             recording_show_cursor: true,
             recording_countdown: true,
             recording_microphone: false,
+            recording_system_audio: true,
             recording_at_screen_size: true,
             recording_hevc: false,
             recording_show_clicks: true,

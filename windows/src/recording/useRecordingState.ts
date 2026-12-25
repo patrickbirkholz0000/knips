@@ -5,7 +5,7 @@ import "./mock";
 
 /** Aufnahmezustand: erst abfragen, dann per Ereignis nachführen. */
 export function useRecordingState(): RecordingState {
-  const [state, setState] = useState<RecordingState>({ phase: "idle", countdown: 0, elapsed: 0 });
+  const [state, setState] = useState<RecordingState>({ phase: "idle", countdown: 0, elapsed: 0, microphone: false, systemAudio: false });
   useEffect(() => {
     let alive = true;
     api.getRecordingState().then((s) => alive && s && setState(s));

@@ -1,6 +1,6 @@
 /* Aufnahme-Leiste, Countdown und Scroll-Leiste (docs/design.md): dunkle Pillen, immer
-   dunkel (--k-dark-*). Rot nur, solange ein Video läuft. Fenstergrößen: recording.rs (Leiste 246 × 44,
-   Countdown 150 × 176) und scroll.rs (Leiste 380 × 48) — die Pillen füllen ihr Fenster. */
+   dunkel (--k-dark-*). Rot nur, solange ein Video läuft. Fenstergrößen: recording.rs (Leiste 246 × 44, je
+   Tonquelle 24 breiter, Countdown 150 × 176) und scroll.rs (Leiste 380 × 48) — die Pillen füllen ihr Fenster. */
 .bar {
   width: 100%; height: 100%; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 16px;
   border-radius: var(--k-radius-pill); background: var(--k-dark); color: var(--k-dark-ink);
@@ -19,6 +19,8 @@
 }
 @keyframes rec-pulse { 50% { opacity: 0.45; } }
 .rec-time { font-size: 14px; font-weight: 600; letter-spacing: 0.01em; white-space: nowrap; }
+
+.rec-source { display: flex; color: var(--k-dark-muted); }
 
 /* Knöpfe auf dunklem Grund: Papier = primär, rund dunkel gehoben = Nebenaktion, leise = Abbrechen */
 .pill-paper {

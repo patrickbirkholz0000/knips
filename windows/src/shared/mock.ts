@@ -16,6 +16,7 @@ export const mockSettings: Settings = {
   recordingShowCursor: true,
   recordingCountdown: true,
   recordingMicrophone: false,
+  recordingSystemAudio: true,
   recordingAtScreenSize: true,
   recordingHevc: false,
   recordingShowClicks: true,

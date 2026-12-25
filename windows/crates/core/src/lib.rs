@@ -1,6 +1,7 @@
 //! Knips-Kern: alles, was nicht von Windows abhängt. Läuft und testet auch auf dem Mac
 //! (`cargo test -p knips-core`). Die Windows-Teile stehen in `crates/platform`.
 
+pub mod audio;
 pub mod cards;
 pub mod dpi;
 pub mod format;

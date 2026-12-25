@@ -49,14 +49,24 @@ fn inside(window: &WebviewWindow, work: IRect) -> bool {
     area(window).is_ok_and(|r| r.intersection(&work) == Some(r))
 }
 
-/// Klick mit der echten Maus auf die Stelle `at` (Anteile, 0…1) des Elements `selector`. Vorher kurz daneben halten: Die
-/// durchsichtigen Teile des Kartenfensters lassen Klicks durch, bis die Maus auf einer Karte steht.
+/// Klick mit der echten Maus auf die Stelle `at` (Anteile, 0…1) des Elements `selector`, sobald es ruhig steht (Karten
+/// rutschen nach). Vorher kurz daneben halten: Die durchsichtigen Teile des Kartenfensters lassen Klicks durch, bis die
+/// Maus auf einer Karte steht.
 fn click_on(window: &WebviewWindow, selector: &str, at: (f64, f64)) -> Result<()> {
     let js = format!("(() => {{ const r = document.querySelector('{selector}').getBoundingClientRect(); return [r.x, r.y, r.width, r.height, devicePixelRatio].join(' ') }})()");
-    let text = probe(window, &js, Duration::from_secs(3))?;
+    let place = || Ok::<_, anyhow::Error>((probe(window, &js, Duration::from_secs(3))?, window.inner_position()?));
+    let (mut text, mut origin) = place()?;
+    for _ in 0..40 {
+        pause(60);
+        let now = place()?;
+        let still = now == (text, origin);
+        (text, origin) = now;
+        if still {
+            break;
+        }
+    }
     let v: Vec<f64> = text.split(' ').filter_map(|s| s.parse().ok()).collect();
     let [x, y, w, h, ratio] = v[..] else { bail!("Element {selector}: {text}") };
-    let origin = window.inner_position()?;
     let (px, py) = (origin.x + ((x + w * at.0) * ratio) as i32, origin.y + ((y + h * at.1) * ratio) as i32);
     testinput::move_to(px - 2, py);
     pause(150);
@@ -137,9 +147,10 @@ pub fn cards(app: &AppHandle, out: &Path) -> Result<()> {
     let size = copied.as_ref().map(|(i, scale)| (i.width(), i.height(), scale.unwrap_or(1.0)));
     let want = (item.pixel_width, item.pixel_height, item.display_scale());
     check.ok("„Kopieren“: Bild in der Zwischenablage, Karte sagt es", flashed && size == Some(want) && shown().is_empty() && editors() == 0, format!("{size:?}, erwartet {want:?}"));
+    // Gleich danach, solange noch „Kopiert“ auf der Karte steht.
     click_on(&window, &card(item, ".card-corner.tr"), (0.5, 0.5))?;
     let pin = opened(app, "pin-");
-    check.ok("„Anpinnen“: Bild schwebt, kein Editor", pin.is_some() && editors() == 0, "");
+    check.ok("„Anpinnen“: Bild schwebt, kein Editor", pin.is_some() && editors() == 0, format!("{} Editoren offen", editors()));
     pause(600);
     if let Some(pin) = pin {
         shoot(app, pin.label(), out, "karten-angepinnt.png")?;
@@ -397,7 +408,7 @@ fn crisp_video(app: &AppHandle, check: &mut Checks) -> Result<()> {
     // Zum Vergleich: So sah das Video bis 1.0.2 aus.
     let squeezed = image::imageops::resize(&whole, 700, 500, image::imageops::FilterType::Triangle);
     let (now, old) = (difference(&frame, &exact), difference(&squeezed, &exact));
-    check.ok("ungerader Bereich 701×501: Video so scharf wie der Bildschirm", frame.dimensions() == (700, 500) && now < old / 2.0, format!("Abstand zum Bildschirm {now:.2}, gestaucht wäre er {old:.2}"));
+    check.ok("ungerader Bereich 701×501: Video so scharf wie der Bildschirm", frame.dimensions() == (700, 500) && now < old / 2.0, format!("{:?}, Abstand zum Bildschirm {now:.2}, gestaucht wäre er {old:.2}", frame.dimensions()));
     k.settings.update(|s| s.recording_show_cursor = true);
     close(app, &settings);
     Ok(())

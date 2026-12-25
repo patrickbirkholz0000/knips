@@ -14,7 +14,7 @@ use knips_core::geometry::IRect;
 use knips_core::links::CaptureSource;
 use knips_platform::media::{RecordOptions, Recorder};
 use knips_platform::overlay::{FrameColor, FrameWindow};
-use knips_platform::{clipboard, Monitor};
+use knips_platform::{clipboard, Monitor, SoundProblem, SoundSources};
 use parking_lot::Mutex;
 use serde::Serialize;
 
@@ -41,15 +41,43 @@ pub fn media_hints_shown() -> u32 {
     MEDIA_HINTS.load(Ordering::SeqCst)
 }
 
-/// Mikrofon ließ sich nicht öffnen oder fiel aus: Video ist (teilweise) ohne Ton. Desktop-Apps fragt
-/// Windows 10 nicht nach — der Schalter muss in den Datenschutz-Einstellungen an sein.
-fn microphone_hint(warnings: &[String]) {
-    let message = format!(
-        "{}\n\nPrüfe unter Einstellungen → Datenschutz → Mikrofon, ob „Zugriff auf das Mikrofon“ und \
-         „Desktop-Apps den Zugriff auf das Mikrofon erlauben“ eingeschaltet sind und ob ein Mikrofon angeschlossen ist.",
-        warnings.join("\n")
-    );
-    knips().alert_with_settings("Video ohne Ton", &message, "Mikrofon-Einstellungen öffnen", "ms-settings:privacy-microphone");
+/// Kurzfassung für die Einblendung beim Start: was fehlt und was trotzdem aufnimmt.
+fn sound_missing(problems: &[SoundProblem], sources: SoundSources) -> Option<String> {
+    let microphone = problems.iter().any(|p| matches!(p, SoundProblem::Microphone(_)));
+    let system = problems.iter().any(|p| matches!(p, SoundProblem::System(_)));
+    let what = match (microphone, system) {
+        (true, false) => "Mikrofon",
+        (false, true) => "Computerton",
+        _ if problems.is_empty() => return None,
+        _ => "Ton",
+    };
+    let rest = match sources {
+        SoundSources { system: true, .. } => "nur Computerton",
+        SoundSources { microphone: true, .. } => "nur Mikrofon",
+        _ => "Video ohne Ton",
+    };
+    Some(format!("{what} nicht verfügbar – {rest}"))
+}
+
+/// Nach dem Speichern: warum Ton fehlt. Desktop-Apps fragt Windows 10 nicht nach dem Mikrofon — der Schalter muss in den
+/// Datenschutz-Einstellungen an sein.
+fn explain_missing_sound(problems: &[SoundProblem]) {
+    let title = "Im Video fehlt Ton";
+    let mut reasons: Vec<&str> = Vec::new();
+    for p in problems {
+        let (SoundProblem::Microphone(text) | SoundProblem::System(text) | SoundProblem::Track(text)) = p;
+        reasons.push(text);
+    }
+    let reasons = reasons.join("\n");
+    if problems.iter().any(|p| matches!(p, SoundProblem::Microphone(_))) {
+        let message = format!(
+            "{reasons}\n\nPrüfe unter Einstellungen → Datenschutz → Mikrofon, ob „Zugriff auf das Mikrofon“ und \
+             „Desktop-Apps den Zugriff auf das Mikrofon erlauben“ eingeschaltet sind und ob ein Mikrofon angeschlossen ist."
+        );
+        knips().alert_with_settings(title, &message, "Mikrofon-Einstellungen öffnen", "ms-settings:privacy-microphone");
+    } else {
+        knips().alert(title, &reasons);
+    }
 }
 
 /// Die Aufnahme ließ sich nicht in die Ablage übernehmen (z. B. nicht lesbar): Datei nicht im
@@ -145,10 +173,14 @@ pub enum Phase {
 }
 
 #[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct RecordingState {
     pub phase: &'static str,
     pub countdown: u32,
     pub elapsed: f64,
+    /// Was gerade mit aufnimmt (Symbole in der Leiste).
+    pub microphone: bool,
+    pub system_audio: bool,
 }
 
 struct Inner {
@@ -203,7 +235,9 @@ pub struct Recording {
 
 pub const CONTROLS: &str = "rec-controls";
 pub const COUNTDOWN: &str = "rec-countdown";
+/// Leiste ohne Symbole; je Tonquelle kommt eines dazu (`CONTROLS_SOURCE`).
 const CONTROLS_SIZE: (f64, f64) = (246.0, 44.0);
+const CONTROLS_SOURCE: f64 = 24.0;
 const COUNTDOWN_SIZE: (f64, f64) = (150.0, 176.0);
 
 impl Recording {
@@ -231,7 +265,8 @@ impl Recording {
             Phase::Finishing => ("finishing", 0),
         };
         let elapsed = if inner.phase == Phase::Recording { inner.started.map(|s| s.elapsed().as_secs_f64()).unwrap_or(0.0) } else { 0.0 };
-        RecordingState { phase, countdown, elapsed }
+        let sources = inner.recorder.as_ref().map(Recorder::sound_sources).unwrap_or_default();
+        RecordingState { phase, countdown, elapsed, microphone: sources.microphone, system_audio: sources.system }
     }
 
     fn publish(&self) {
@@ -307,6 +342,7 @@ impl Recording {
             show_cursor: settings.recording_show_cursor,
             show_clicks: settings.recording_show_clicks,
             microphone: settings.recording_microphone,
+            system_audio: settings.recording_system_audio,
             hevc,
             path,
         };
@@ -346,7 +382,8 @@ impl Recording {
             });
             match Recorder::start(options, on_error) {
                 Ok(recorder) => {
-                    let mic_problem = !recorder.warnings().is_empty();
+                    let sources = recorder.sound_sources();
+                    let missing = sound_missing(&recorder.sound_problems(), sources);
                     let late = {
                         let mut inner = rec.inner.lock();
                         if Arc::ptr_eq(&inner.cancel, &cancel) && !cancel.load(Ordering::SeqCst) {
@@ -364,7 +401,7 @@ impl Recording {
                         return;
                     }
                     rec.publish();
-                    rec.show_controls(&monitor, global, full);
+                    rec.show_controls(&monitor, global, full, sources);
                     rec.tick(&cancel);
                     crate::telemetry::count("recording_start");
                     if let Some(message) = early.lock().take() {
@@ -372,8 +409,8 @@ impl Recording {
                         return;
                     }
                     // Einblendung ist aus Aufnahmen ausgeschlossen; Einzelheiten nach dem Speichern.
-                    if mic_problem {
-                        knips().hud.show("Mikrofon nicht verfügbar – Video ohne Ton", "error");
+                    if let Some(missing) = missing {
+                        knips().hud.show(&missing, "error");
                     }
                 }
                 Err(err) if rec.is_current(&cancel) => {
@@ -479,7 +516,7 @@ impl Recording {
                 k.hud.show("Aufnahme verworfen", "trash");
                 return;
             }
-            let warnings = recorder.warnings();
+            let problems = recorder.sound_problems();
             let result = recorder.stop().and_then(|_| k.store.add_video(&path, scale).map_err(|err| rescue(&path, err)));
             rec.teardown();
             match result {
@@ -496,8 +533,8 @@ impl Recording {
                     }
                     if let Some(reason) = reason {
                         k.alert("Aufnahme vorzeitig beendet", &format!("{reason}\n\nDas Video bis dahin ist gespeichert."));
-                    } else if !warnings.is_empty() {
-                        microphone_hint(&warnings);
+                    } else if !problems.is_empty() {
+                        explain_missing_sound(&problems);
                     }
                 }
                 Err(err) => k.alert("Aufnahme konnte nicht gespeichert werden", &format!("{err:#}")),
@@ -558,10 +595,11 @@ impl Recording {
     }
 
     /// Leiste unter dem Bereich; passt sie nicht, darüber; bei Vollbild unten im Bild.
-    fn show_controls(&self, monitor: &Monitor, area: IRect, full: bool) {
-        let Ok(window) = wm::ensure(&knips().app, &wm::Spec::floating(CONTROLS, "rec-controls", CONTROLS_SIZE)) else { return };
+    fn show_controls(&self, monitor: &Monitor, area: IRect, full: bool, sources: SoundSources) {
+        let size = (CONTROLS_SIZE.0 + CONTROLS_SOURCE * (sources.microphone as u32 + sources.system as u32) as f64, CONTROLS_SIZE.1);
+        let Ok(window) = wm::ensure(&knips().app, &wm::Spec::floating(CONTROLS, "rec-controls", size)) else { return };
         let s = monitor.scale;
-        let (w, h) = ((CONTROLS_SIZE.0 * s) as i32, (CONTROLS_SIZE.1 * s) as i32);
+        let (w, h) = ((size.0 * s) as i32, (size.1 * s) as i32);
         let gap = (12.0 * s) as i32;
         let work = monitor.work;
         let mut x = area.x + (area.width - w) / 2;
@@ -573,7 +611,7 @@ impl Recording {
             }
         }
         x = x.clamp(work.x + (8.0 * s) as i32, work.right() - w - (8.0 * s) as i32);
-        wm::place(&window, monitor, CONTROLS_SIZE, (x, y));
+        wm::place(&window, monitor, size, (x, y));
         let _ = window.show();
     }
 }

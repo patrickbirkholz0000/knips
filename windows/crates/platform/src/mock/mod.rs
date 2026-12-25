@@ -589,6 +589,12 @@ pub mod shell {
 pub mod sound {
     /// Auslöser-Geräusch (asynchron).
     pub fn play_shutter() {}
+
+    /// Nur Selbsttests: Dauerton über das Standardgerät, `None` = aus. `false`: Windows gibt ihn nicht aus.
+    pub fn play_tone(freq: Option<u32>, beat: Option<u32>) -> bool {
+        let _ = (freq, beat);
+        false
+    }
 }
 
 pub mod sample {
@@ -626,7 +632,7 @@ pub mod media {
     use knips_core::model::VideoDocument;
     use knips_core::RgbaImage;
 
-    use crate::types::{IRect, Monitor};
+    use crate::types::{IRect, Monitor, SoundProblem, SoundSources};
 
     #[derive(Clone, Debug, PartialEq, serde::Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -686,6 +692,56 @@ Screenshots funktionieren auch ohne.";
         bail!("Video nur unter Windows")
     }
 
+    /// Die ganze Tonspur eines Videos (Selbsttests).
+    pub struct DecodedSound {
+        pub rate: u32,
+        pub channels: u32,
+        /// Wann der erste Wert im Video kommt (Werte je Kanal).
+        pub start: i64,
+        /// Verschränkt.
+        pub pcm: Vec<i16>,
+    }
+
+    /// `None`: Das Video hat keine Tonspur.
+    pub fn read_sound(path: &Path) -> Result<Option<DecodedSound>> {
+        let _ = path;
+        bail!("Video nur unter Windows")
+    }
+
+    /// Nur Selbsttests: Beim so vielten Bild scheitert der Hardware-Encoder (0 = nie).
+    pub static TEST_ENCODER_FAILS_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    /// Nur Selbsttests: Zeit des ersten Bildes der letzten Aufnahme auf der Systemuhr (100 ns).
+    pub static TEST_FIRST_FRAME: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+    /// Woher der Ton der nächsten Aufnahmen kommt (Selbsttests).
+    pub mod test_sound {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        pub enum Mode {
+            /// Wie bei Nutzern.
+            Devices,
+            /// Erzeugte Töne, ohne Soundkarte.
+            Tones,
+            /// Computerton vom Ausgabegerät, wie unter Windows 10.
+            OutputDevice,
+        }
+        pub fn set_mode(mode: Mode) {
+            let _ = mode;
+        }
+        /// Systemuhr (100 ns), in allen Programmen dieselbe.
+        pub fn now() -> i64 {
+            0
+        }
+        /// Gibt es ein Gerät, das Ton ausgibt?
+        pub fn has_output() -> bool {
+            false
+        }
+        /// Was die erzeugten Quellen `t` Sekunden nach dem ersten Bild liefern.
+        pub fn tone_at(microphone: bool, t: f64) -> f32 {
+            let _ = (microphone, t);
+            0.0
+        }
+    }
+
     pub struct RecordOptions {
         pub monitor: Monitor,
         /// Aufgenommener Bereich, monitor-lokal, physische Pixel.
@@ -697,11 +753,13 @@ Screenshots funktionieren auch ohne.";
         pub show_cursor: bool,
         pub show_clicks: bool,
         pub microphone: bool,
+        /// Computerton: was andere Programme abspielen.
+        pub system_audio: bool,
         pub hevc: bool,
         pub path: PathBuf,
     }
 
-    /// Bildschirmaufnahme (Windows.Graphics.Capture → Media Foundation, H.264/HEVC-MP4, AAC-Mikro).
+    /// Bildschirmaufnahme (Windows.Graphics.Capture → Media Foundation, H.264/HEVC-MP4, Ton als eine AAC-Spur).
     pub struct Recorder {
         _private: (),
     }
@@ -718,8 +776,12 @@ Screenshots funktionieren auch ohne.";
         }
         /// Verwirft die Aufnahme und löscht die Datei.
         pub fn cancel(self) {}
-        /// Hinweise ohne Abbruch, z. B. „Mikrofon verweigert — Video ohne Ton“ (beim Start oder später).
-        pub fn warnings(&self) -> Vec<String> {
+        /// Was gerade mit aufnimmt.
+        pub fn sound_sources(&self) -> SoundSources {
+            SoundSources::default()
+        }
+        /// Was am Ton fehlt (seit dem Start oder unterwegs ausgefallen). Die Aufnahme läuft weiter.
+        pub fn sound_problems(&self) -> Vec<SoundProblem> {
             vec![]
         }
     }

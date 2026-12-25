@@ -1,5 +1,5 @@
 //! Bildschirmaufnahme: Windows.Graphics.Capture → Ausschnitt/Skalierung/NV12 auf der CPU →
-//! IMFSinkWriter (MP4). Optional Mikrofon (Media Foundation, AAC) und Klick-Anzeige.
+//! IMFSinkWriter (MP4). Optional Ton (`audio.rs`) und Klick-Anzeige.
 //!
 //! **Weg: CPU.** Pro Bild wird nur der aufgenommene Ausschnitt per `CopySubresourceRegion` in eine
 //! Staging-Textur kopiert, dann mehrfädig auf Ausgabegröße gemittelt und nach NV12 gewandelt.
@@ -8,9 +8,9 @@
 //! entstehen).
 //!
 //! Threads: `session` (Hauptschleife, Kodierung), Fangthread-Pool von WGC (nur Weiterreichen),
-//! optional `mic` und `hook` (Maus-Hook mit eigener Nachrichtenschleife).
+//! optional `ton` und `hook` (Maus-Hook mit eigener Nachrichtenschleife).
 
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -30,22 +30,32 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::HMONITOR;
-use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::pure::{self, AudioClock, FrameGate, Gate, HoldSequencer, Overload};
+use super::audio::{Audio, Sound};
+use super::pure::{self, FrameGate, Gate, HoldSequencer, Overload};
 use super::util::*;
-use super::writer::{Mp4Writer, VideoSpec};
+use super::writer::{AudioSpec, Mp4Writer, VideoSpec};
 use super::RecordOptions;
-use crate::types::IRect;
+use crate::types::{IRect, SoundProblem, SoundSources};
 
 const NO_FRAMES: &str = "Es wurde kein einziges Bild aufgenommen.";
 const CLICK_TICKS: i64 = (pure::CLICK_SECS * pure::TICKS as f64) as i64;
-const NOT_SET: i64 = i64::MIN;
+/// Noch kein Bild da (`video_first`).
+pub(super) const NOT_SET: i64 = i64::MIN;
+/// Scheitert ein Hardware-Encoder so früh, beginnt der Schreiber noch einmal ohne ihn.
+const RETRY_FRAMES: u32 = 12;
+
+/// Nur Selbsttests: Beim so vielten Bild scheitert der Hardware-Encoder (0 = nie).
+#[cfg(feature = "dev")]
+pub static TEST_ENCODER_FAILS_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Nur Selbsttests: Zeit des ersten Bildes der letzten Aufnahme auf der Systemuhr (100 ns).
+#[cfg(feature = "dev")]
+pub static TEST_FIRST_FRAME: AtomicI64 = AtomicI64::new(0);
 
 enum Msg {
     Frame(SendCom<Direct3D11CaptureFrame>),
@@ -56,26 +66,13 @@ enum Msg {
 }
 
 type OnError = Arc<dyn Fn(String) + Send + Sync>;
-type WriterSlot = Arc<Mutex<Option<Mp4Writer>>>;
-/// Hinweise, die die Aufnahme nicht abbrechen (Mikrofon fehlt/verweigert) — für die Oberfläche.
-type Warnings = Arc<Mutex<Vec<String>>>;
+pub(super) type WriterSlot = Arc<Mutex<Option<Mp4Writer>>>;
 
-/// Mikrofon nicht nutzbar: Kurzfassung für die Einblendung steht in der App, hier die Ursache.
-fn mic_warning(e: &anyhow::Error) -> String {
-    let detail = format!("{e:#}");
-    // E_ACCESSDENIED: Datenschutz-Einstellung (Mikrofon, „Desktop-Apps den Zugriff erlauben“) ist aus.
-    if detail.contains("0x80070005") {
-        format!("Windows verweigert den Zugriff auf das Mikrofon ({detail}).")
-    } else {
-        format!("Das Mikrofon ließ sich nicht öffnen ({detail}).")
-    }
-}
-
-/// Bildschirmaufnahme (Windows.Graphics.Capture → Media Foundation, H.264/HEVC-MP4, AAC-Mikro).
+/// Bildschirmaufnahme (Windows.Graphics.Capture → Media Foundation, H.264/HEVC-MP4, Ton als eine AAC-Spur).
 pub struct Recorder {
     tx: Sender<Msg>,
     join: Option<JoinHandle<std::result::Result<f64, String>>>,
-    warnings: Warnings,
+    sound: Arc<Sound>,
 }
 
 impl Recorder {
@@ -88,14 +85,14 @@ impl Recorder {
         let (tx, rx) = channel::<Msg>();
         let (init_tx, init_rx) = channel::<std::result::Result<(), String>>();
         let tx2 = tx.clone();
-        let warnings: Warnings = Arc::new(Mutex::new(Vec::new()));
-        let warnings2 = warnings.clone();
+        let sound = Arc::new(Sound::default());
+        let sound2 = sound.clone();
         let join = std::thread::Builder::new()
             .name("knips-recorder".into())
-            .spawn(move || session_main(opts, on_error, warnings2, tx2, rx, init_tx))
+            .spawn(move || session_main(opts, on_error, sound2, tx2, rx, init_tx))
             .map_err(|e| anyhow!("Aufnahme-Thread: {e}"))?;
         match init_rx.recv_timeout(Duration::from_secs(20)) {
-            Ok(Ok(())) => Ok(Recorder { tx, join: Some(join), warnings }),
+            Ok(Ok(())) => Ok(Recorder { tx, join: Some(join), sound }),
             Ok(Err(m)) => {
                 let _ = join.join();
                 bail!("{m}")
@@ -123,9 +120,14 @@ impl Recorder {
         self.shutdown_cancel();
     }
 
-    /// Hinweise ohne Abbruch, z. B. „Mikrofon verweigert — Video ohne Ton“ (beim Start oder später).
-    pub fn warnings(&self) -> Vec<String> {
-        self.warnings.lock().clone()
+    /// Was gerade mit aufnimmt.
+    pub fn sound_sources(&self) -> SoundSources {
+        self.sound.sources()
+    }
+
+    /// Was am Ton fehlt (seit dem Start oder unterwegs ausgefallen). Die Aufnahme läuft weiter.
+    pub fn sound_problems(&self) -> Vec<SoundProblem> {
+        self.sound.problems()
     }
 
     fn shutdown_cancel(&mut self) {
@@ -145,7 +147,7 @@ impl Drop for Recorder {
 fn session_main(
     opts: RecordOptions,
     on_error: OnError,
-    warnings: Warnings,
+    sound: Arc<Sound>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     init: Sender<std::result::Result<(), String>>,
@@ -159,7 +161,7 @@ fn session_main(
         }
     };
     let path = opts.path.clone();
-    let mut s = match Session::new(opts, on_error, warnings, tx) {
+    let mut s = match Session::new(opts, on_error, sound, tx) {
         Ok(s) => s,
         Err(e) => {
             let m = format!("Die Aufnahme konnte nicht gestartet werden: {e:#}");
@@ -177,11 +179,6 @@ struct Click {
     ts: i64,
     x: i32,
     y: i32,
-}
-
-struct MicHandle {
-    stop: Arc<AtomicBool>,
-    done: Receiver<()>,
 }
 
 struct HookHandle {
@@ -227,18 +224,18 @@ struct Session {
     ring_dirty: bool,
     // Ausgabe
     spec: VideoSpec,
-    pcm: Option<SendCom<IMFMediaType>>,
+    audio_spec: Option<AudioSpec>,
     writer: WriterSlot,
     written: u32,
     /// Bis hierhin ist das Video geschrieben.
     written_until: i64,
     failed: Option<String>,
-    mic: Option<MicHandle>,
+    audio: Option<Audio>,
     hook: Option<HookHandle>,
 }
 
 impl Session {
-    fn new(opts: RecordOptions, on_error: OnError, warnings: Warnings, tx: Sender<Msg>) -> Result<Self> {
+    fn new(opts: RecordOptions, on_error: OnError, sound: Arc<Sound>, tx: Sender<Msg>) -> Result<Self> {
         let (dw, dh) = (pure::even(opts.width) as usize, pure::even(opts.height) as usize);
         // Graphics Capture gibt es ab Windows 10 1803, Bildschirme/freie Threads ab 1903.
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
@@ -287,19 +284,9 @@ impl Session {
             .intersection(&IRect::new(0, 0, size.Width, size.Height))
             .ok_or_else(|| anyhow!("Der Aufnahmebereich liegt außerhalb des Bildschirms."))?;
 
-        // Mikrofon vorbereiten (bestimmt, ob der Schreiber eine Tonspur bekommt).
-        let mic = if opts.microphone {
-            match init_mic() {
-                Ok(m) => Some(m),
-                Err(e) => {
-                    log::warn!("Mikrofon nicht verfügbar, Aufnahme ohne Ton: {e:#}");
-                    warnings.lock().push(mic_warning(&e));
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        // Zuerst der Ton: Davon hängt ab, ob der Schreiber eine Tonspur bekommt und mit wie vielen Kanälen.
+        let audio = Audio::open(opts.microphone, opts.system_audio, &sound);
+        let audio_spec = audio.as_ref().map(|a| AudioSpec { rate: knips_core::audio::RATE as u32, channels: a.channels });
 
         let fps = opts.fps.clamp(1, 120);
         let (w, h) = (dw as u32, dh as u32);
@@ -307,15 +294,26 @@ impl Session {
         let spec = VideoSpec { w, h, fps, hevc: opts.hevc && super::hevc_available(), bitrate: 0, hardware: true };
         let spec = VideoSpec { bitrate: pure::bitrate(w, h, fps, spec.hevc), ..spec };
         let _ = std::fs::remove_file(&opts.path);
-        let created = Mp4Writer::create_with_fallback(&opts.path, &spec, mic.as_ref().map(|m| &m.pcm.0))?;
+        let mut created = Mp4Writer::create_with_fallback(&opts.path, &spec, audio_spec)?;
+        created.writer.keep_audio(created.hardware);
         if opts.hevc && !created.hevc {
             log::warn!("HEVC nicht verfügbar, Aufnahme mit H.264");
         }
         let spec = VideoSpec { hevc: created.hevc, hardware: created.hardware, bitrate: pure::bitrate(w, h, fps, created.hevc), ..spec };
-        let pcm_for_retry = mic.as_ref().map(|m| SendCom(m.pcm.0.clone()));
         let writer: WriterSlot = Arc::new(Mutex::new(Some(created.writer)));
-        let audio_ok = created.audio;
         let video_first = Arc::new(AtomicI64::new(NOT_SET));
+        let audio = match audio {
+            Some(audio) if created.audio => {
+                audio.write_to(writer.clone(), video_first.clone());
+                Some(audio)
+            }
+            Some(_) => {
+                sound.off();
+                sound.problem(SoundProblem::Track("Der Ton ließ sich nicht kodieren (AAC-Encoder fehlt).".into()));
+                None
+            }
+            None => None,
+        };
 
         // Aufnahme starten.
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, 4, size).ctx("Bildpuffer")?;
@@ -363,7 +361,7 @@ impl Session {
             dh,
             place: (0, 0, dw, dh),
             first_ts: None,
-            video_first: video_first.clone(),
+            video_first,
             gate: FrameGate::new(fps),
             overload: Overload::default(),
             max_backlog: pure::max_backlog(dw, dh),
@@ -377,34 +375,22 @@ impl Session {
             clicks: Vec::new(),
             ring_dirty: false,
             spec,
-            pcm: pcm_for_retry,
-            writer: writer.clone(),
+            audio_spec: audio_spec.filter(|_| created.audio),
+            writer,
             written: 0,
             written_until: 0,
             failed: None,
-            mic: None,
+            audio,
             hook: None,
             opts,
         };
-        // Maus-Hook (für Klickringe) und Mikrofon-Thread, bevor die ersten Bilder kommen.
+        // Maus-Hook (für Klickringe), bevor die ersten Bilder kommen.
         if s.opts.show_clicks {
             s.hook = start_hook(tx);
         }
-        match mic {
-            Some(m) if audio_ok => s.mic = Some(start_mic(m, writer, video_first, warnings)),
-            Some(m) => {
-                // Schreiber hat keine Tonspur bekommen: Gerät gleich wieder freigeben.
-                warnings.lock().push("Der Ton ließ sich nicht kodieren (AAC-Encoder fehlt).".into());
-                // SAFETY: Quelle wurde in `init_mic` geöffnet und nirgends sonst benutzt.
-                unsafe {
-                    let _ = m.source.Shutdown();
-                }
-            }
-            None => {}
-        }
         if let Err(e) = s.capture.StartCapture() {
             s.stop_capture();
-            s.stop_helpers();
+            s.stop_hook();
             s.discard();
             return Err(werr("Aufnahme starten", e));
         }
@@ -524,6 +510,8 @@ impl Session {
             None => {
                 self.first_ts = Some(ts);
                 self.video_first.store(ts, Ordering::SeqCst);
+                #[cfg(feature = "dev")]
+                TEST_FIRST_FRAME.store(ts, Ordering::SeqCst);
                 ts
             }
         };
@@ -694,8 +682,13 @@ impl Session {
             return;
         }
         let r = self.writer.lock().as_ref().map(|w| w.write_video(&self.nv12_held, pts, dur));
+        #[cfg(feature = "dev")]
+        let r = match TEST_ENCODER_FAILS_AT.load(Ordering::SeqCst) {
+            n if n > 0 && n == self.written + 1 && self.spec.hardware => Some(Err(anyhow!("Selbsttest: Encoder scheitert"))),
+            _ => r,
+        };
         let r = match r {
-            Some(Err(e)) if self.spec.hardware && self.written < 12 => {
+            Some(Err(e)) if self.spec.hardware && self.written < RETRY_FRAMES => {
                 log::warn!("Hardware-Encoder scheitert ({e:#}), wechsle auf Software");
                 match self.reopen_software() {
                     Ok(()) => self.writer.lock().as_ref().map(|w| w.write_video(&self.nv12_held, pts, dur)),
@@ -708,6 +701,11 @@ impl Session {
             Some(Ok(())) => {
                 self.written += 1;
                 self.written_until = pts + dur;
+                if self.written == RETRY_FRAMES {
+                    if let Some(w) = self.writer.lock().as_mut() {
+                        w.keep_audio(false);
+                    }
+                }
             }
             Some(Err(e)) => self.fail(format!("Video konnte nicht geschrieben werden: {e:#}")),
             None => {}
@@ -718,8 +716,12 @@ impl Session {
         let mut spec = self.spec.clone();
         spec.hardware = false;
         let mut slot = self.writer.lock();
-        *slot = None; // alten Schreiber freigeben (schließt die Datei)
-        let created = Mp4Writer::create_with_fallback(&self.opts.path, &spec, self.pcm.as_ref().map(|p| &p.0))?;
+        // Alten Schreiber freigeben (schließt die Datei), seinen Ton mitnehmen.
+        let sound = slot.take().map(|mut w| w.take_kept_audio()).unwrap_or_default();
+        let mut created = Mp4Writer::create_with_fallback(&self.opts.path, &spec, self.audio_spec)?;
+        for (start, pcm) in sound {
+            created.writer.write_pcm(start, &pcm)?;
+        }
         self.spec = VideoSpec { hevc: created.hevc, hardware: false, ..spec };
         *slot = Some(created.writer);
         Ok(())
@@ -737,20 +739,13 @@ impl Session {
         }
     }
 
-    fn stop_helpers(&mut self) {
+    fn stop_hook(&mut self) {
         if let Some(h) = self.hook.take() {
             // SAFETY: Thread-ID gehört zum Hook-Thread; WM_QUIT beendet dessen Nachrichtenschleife.
             unsafe {
                 let _ = PostThreadMessageW(h.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
             }
             let _ = h.join.join();
-        }
-        if let Some(m) = self.mic.take() {
-            m.stop.store(true, Ordering::SeqCst);
-            // Höchstens zwei Sekunden warten; hängt das Gerät, läuft der Thread ins Leere.
-            if m.done.recv_timeout(Duration::from_secs(2)).is_err() {
-                log::warn!("Mikrofon-Thread beendet sich nicht");
-            }
         }
     }
 
@@ -779,7 +774,7 @@ impl Session {
                 self.encode_clean(pts);
             }
         }
-        self.stop_helpers();
+        self.stop_hook();
         let Some(first) = self.first_ts else {
             self.discard();
             return Err(NO_FRAMES.to_string());
@@ -800,6 +795,15 @@ impl Session {
         }
         if self.overload.deferred > 0 {
             log::warn!("Encoder zu langsam: {} Bilder zurückgestellt", self.overload.deferred);
+        }
+        // Der Ton endet mit dem Bild, auch wenn sein Thread abgestürzt ist oder hängt.
+        if let Some(audio) = self.audio.take() {
+            audio.finish(self.written_until);
+            if let Some(w) = self.writer.lock().as_mut() {
+                if let Err(e) = w.pad_audio(knips_core::audio::frames(self.written_until)) {
+                    log::warn!("Ton konnte nicht geschrieben werden: {e:#}");
+                }
+            }
         }
         let writer = self.writer.lock().take();
         let res = match writer {
@@ -824,13 +828,14 @@ impl Session {
 
     fn abort(&mut self) -> std::result::Result<f64, String> {
         self.stop_capture();
-        self.stop_helpers();
+        self.stop_hook();
         self.discard();
         Err("Die Aufnahme wurde abgebrochen.".to_string())
     }
 
     /// Schreiber ohne Abschluss freigeben und die Datei löschen.
     fn discard(&mut self) {
+        self.audio = None;
         *self.writer.lock() = None;
         let _ = std::fs::remove_file(&self.opts.path);
     }
@@ -838,133 +843,6 @@ impl Session {
 
 fn k_scale(dw: usize, rect_w: i32) -> f64 {
     dw as f64 / rect_w.max(1) as f64
-}
-
-// ───────────────────────── Mikrofon ─────────────────────────
-
-struct MicSetup {
-    reader: IMFSourceReader,
-    source: IMFMediaSource,
-    pcm: SendCom<IMFMediaType>,
-    rate: u32,
-    block: u32,
-}
-
-const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
-
-fn init_mic() -> Result<MicSetup> {
-    let attrs = new_attrs(2)?;
-    // SAFETY: Attribut- und Erzeugungsaufrufe auf gültigen Objekten.
-    unsafe {
-        attrs.SetGUID(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_GUID).ctx("Mikrofon-Typ")?;
-        let source = MFCreateDeviceSource(&attrs).ctx("Mikrofon öffnen")?;
-        let reader = match MFCreateSourceReaderFromMediaSource(&source, None::<&IMFAttributes>) {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = source.Shutdown();
-                return Err(werr("Mikrofon-Reader", e));
-            }
-        };
-        let r = (|| -> Result<(IMFMediaType, u32, u32)> {
-            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).ctx("Ströme abwählen")?;
-            reader.SetStreamSelection(AUDIO, true).ctx("Tonstrom wählen")?;
-            let native = reader.GetNativeMediaType(AUDIO, 0).ok();
-            let nrate = native.as_ref().and_then(|n| n.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).ok()).unwrap_or(48_000);
-            let nch = native.as_ref().and_then(|n| n.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).ok()).unwrap_or(1).clamp(1, 2);
-            // Wunsch: 48 kHz mono 16 Bit; sonst Rate, dann Rate+Kanäle des Geräts.
-            let mut last = anyhow!("kein Format");
-            for (rate, ch) in [(48_000u32, 1u32), (nrate, 1), (nrate, nch)] {
-                let t = new_type()?;
-                t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ctx("Typ")?;
-                t.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).ctx("Typ")?;
-                t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).ctx("Typ")?;
-                t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate).ctx("Typ")?;
-                t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, ch).ctx("Typ")?;
-                t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, ch * 2).ctx("Typ")?;
-                t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * ch * 2).ctx("Typ")?;
-                match reader.SetCurrentMediaType(AUDIO, None, &t) {
-                    Ok(()) => {
-                        let cur = reader.GetCurrentMediaType(AUDIO).ctx("Tontyp")?;
-                        let rate = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(rate);
-                        let block = cur.GetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT).unwrap_or(ch * 2).max(1);
-                        return Ok((cur, rate, block));
-                    }
-                    Err(e) => last = werr("Tonformat", e),
-                }
-            }
-            Err(last)
-        })();
-        match r {
-            Ok((pcm, rate, block)) => Ok(MicSetup { reader, source, pcm: SendCom(pcm), rate, block }),
-            Err(e) => {
-                let _ = source.Shutdown();
-                Err(e)
-            }
-        }
-    }
-}
-
-fn start_mic(m: MicSetup, writer: WriterSlot, video_first: Arc<AtomicI64>, warnings: Warnings) -> MicHandle {
-    let stop = Arc::new(AtomicBool::new(false));
-    let (done_tx, done_rx) = channel::<()>();
-    let stop2 = stop.clone();
-    let m = SendCom(m);
-    let spawned = std::thread::Builder::new().name("knips-mic".into()).spawn(move || {
-        let m = m;
-        let _com = com_init();
-        if let Err(e) = mic_loop(&m.0, &writer, &stop2, &video_first) {
-            warnings.lock().push(e);
-        }
-        // SAFETY: gibt das Gerät frei (Mikrofon-Symbol verschwindet).
-        unsafe {
-            let _ = m.0.source.Shutdown();
-        }
-        let _ = done_tx.send(());
-    });
-    if let Err(e) = spawned {
-        log::warn!("Mikrofon-Thread: {e}");
-    }
-    MicHandle { stop, done: done_rx }
-}
-
-/// Liest bis `stop`. `Err` = Mikrofon ist unterwegs ausgefallen (Rest des Videos ohne Ton).
-fn mic_loop(m: &MicSetup, writer: &WriterSlot, stop: &AtomicBool, video_first: &AtomicI64) -> std::result::Result<(), String> {
-    let mut clock = AudioClock::default();
-    while !stop.load(Ordering::SeqCst) {
-        let mut flags = 0u32;
-        let mut ts = 0i64;
-        let mut sample: Option<IMFSample> = None;
-        // SAFETY: Ausgabezeiger zeigen auf lokale Variablen; synchroner Aufruf.
-        let r = unsafe { m.reader.ReadSample(AUDIO, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)) };
-        if let Err(e) = r {
-            log::warn!("Mikrofon-Lesefehler, Aufnahme geht ohne Ton weiter: {e}");
-            return Err(mic_warning(&werr("Mikrofon lesen", e)));
-        }
-        if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 || flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-            log::warn!("Mikrofon-Strom beendet (Flags {flags:#x})");
-            return Err("Das Mikrofon wurde während der Aufnahme getrennt — ab dort fehlt der Ton.".into());
-        }
-        let Some(sample) = sample else { continue };
-        let first = video_first.load(Ordering::SeqCst);
-        if first == NOT_SET {
-            continue; // vor dem ersten Videobild
-        }
-        // SAFETY: Lesezugriff auf die Probe.
-        let bytes = unsafe { sample.GetTotalLength() }.unwrap_or(0) as i64;
-        let dur = bytes / m.block as i64 * pure::TICKS / m.rate.max(1) as i64;
-        let Some(pts) = clock.map(ts, dur, qpc_100ns(), first) else { continue };
-        // SAFETY: Probe gehört uns; nur Zeit/Dauer setzen.
-        let ok = unsafe { sample.SetSampleTime(pts).is_ok() && sample.SetSampleDuration(dur).is_ok() };
-        if !ok {
-            continue;
-        }
-        if let Some(w) = writer.lock().as_ref() {
-            if let Err(e) = w.write_audio(&sample) {
-                log::warn!("Ton konnte nicht geschrieben werden: {e:#}");
-            }
-        }
-    }
-    Ok(())
 }
 
 // ───────────────────────── Maus-Hook ─────────────────────────

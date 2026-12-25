@@ -38,6 +38,23 @@ pub struct WindowInfo {
     pub owner: String,
 }
 
+/// Welche Tonquellen eine Aufnahme gerade aufnimmt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SoundSources {
+    pub microphone: bool,
+    /// Computerton: was andere Programme abspielen.
+    pub system: bool,
+}
+
+/// Was einer Aufnahme am Ton fehlt, mit Grund für die Oberfläche. Das Video läuft trotzdem weiter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SoundProblem {
+    Microphone(String),
+    System(String),
+    /// Das Video bekommt gar keine Tonspur.
+    Track(String),
+}
+
 /// Eingefrorener Bildschirm: Standbild eines Monitors in voller Auflösung, eigene Fenster ausgeschlossen.
 #[derive(Clone, Debug)]
 pub struct Frozen {

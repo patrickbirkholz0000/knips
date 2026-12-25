@@ -1,4 +1,4 @@
-import { Trash2 } from "lucide-react";
+import { Mic, Trash2, Volume2 } from "lucide-react";
 import { api } from "../shared/ipc";
 import { duration } from "../shared/format";
 import { useRecordingState } from "./useRecordingState";
@@ -13,6 +13,16 @@ export default function RecordingControls(_: { params: string[]; query: URLSearc
       <span className="rec-time bar-mono" data-tauri-drag-region>
         {duration(rec.elapsed)}
       </span>
+      {rec.microphone && (
+        <span className="rec-source" title="Mikrofon nimmt mit auf" data-tauri-drag-region>
+          <Mic size={14} strokeWidth={2} aria-label="Mikrofon nimmt mit auf" />
+        </span>
+      )}
+      {rec.systemAudio && (
+        <span className="rec-source" title="Computerton nimmt mit auf" data-tauri-drag-region>
+          <Volume2 size={14} strokeWidth={2} aria-label="Computerton nimmt mit auf" />
+        </span>
+      )}
       <span className="grow" data-tauri-drag-region />
       <button className="pill-paper" title="Aufnahme beenden und speichern" onClick={() => api.recordingStop(true)}>
         <span className="stop-square" /> Stopp

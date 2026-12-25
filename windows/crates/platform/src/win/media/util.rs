@@ -144,6 +144,22 @@ pub fn video_type(subtype: &GUID, w: u32, h: u32, fps: u32) -> Result<IMFMediaTy
     Ok(t)
 }
 
+/// Tontyp: PCM, 16 Bit, verschränkt.
+pub fn pcm_type(rate: u32, channels: u32) -> Result<IMFMediaType> {
+    let t = new_type()?;
+    // SAFETY: wie oben.
+    unsafe {
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ctx("Tontyp")?;
+        t.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).ctx("Tontyp")?;
+        t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).ctx("Tontyp")?;
+        t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate).ctx("Tontyp")?;
+        t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels).ctx("Tontyp")?;
+        t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, channels * 2).ctx("Tontyp")?;
+        t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * channels * 2).ctx("Tontyp")?;
+    }
+    Ok(t)
+}
+
 /// BT.709, begrenzter Wertebereich (16–235) — wie die Mac-Aufnahme.
 pub fn set_bt709(t: &IMFMediaType) -> Result<()> {
     // SAFETY: wie oben.
@@ -161,6 +177,18 @@ pub fn get_size(t: &IMFMediaType) -> Option<(u32, u32)> {
     let v = unsafe { t.GetUINT64(&MF_MT_FRAME_SIZE) }.ok()?;
     let (w, h) = pure::unpack(v);
     (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Sichtbarer Ausschnitt laut Videotyp: x, y, Breite, Höhe.
+pub fn get_aperture(t: &IMFMediaType) -> Option<(u32, u32, u32, u32)> {
+    let mut area = MFVideoArea::default();
+    // SAFETY: `MFVideoArea` besteht nur aus Zahlen; GetBlob schreibt höchstens so viele Bytes, wie der Puffer hat.
+    unsafe {
+        let bytes = std::slice::from_raw_parts_mut((&raw mut area).cast::<u8>(), std::mem::size_of::<MFVideoArea>());
+        t.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, bytes, None).ok()?;
+    }
+    let part = |v: i32| u32::try_from(v).ok();
+    Some((part(area.OffsetX.value.into())?, part(area.OffsetY.value.into())?, part(area.Area.cx)?, part(area.Area.cy)?))
 }
 
 pub fn get_fps(t: &IMFMediaType) -> f64 {

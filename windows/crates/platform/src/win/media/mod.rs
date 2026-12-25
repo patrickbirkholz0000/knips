@@ -10,6 +10,7 @@ use knips_core::RgbaImage;
 
 use crate::types::{IRect, Monitor};
 
+mod audio;
 mod export;
 mod pure;
 mod reader;
@@ -17,8 +18,14 @@ mod recorder;
 mod util;
 mod writer;
 
+#[cfg(feature = "dev")]
+pub use audio::test as test_sound;
 pub use reader::FrameReader;
+#[cfg(feature = "dev")]
+pub use reader::{read_sound, DecodedSound};
 pub use recorder::Recorder;
+#[cfg(feature = "dev")]
+pub use recorder::{TEST_ENCODER_FAILS_AT, TEST_FIRST_FRAME};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +78,8 @@ pub struct RecordOptions {
     pub show_cursor: bool,
     pub show_clicks: bool,
     pub microphone: bool,
+    /// Computerton: was andere Programme abspielen.
+    pub system_audio: bool,
     pub hevc: bool,
     pub path: PathBuf,
 }

@@ -14,7 +14,9 @@
 //! und sharing (Knips-Fenster in Bildschirmübertragungen) — `selftest_capture.rs`;
 //! hotkeyrecord (Kürzel in den Einstellungen ändern, Tasten wie von der Tastatur) — `selftest_hotkeys.rs`;
 //! update (automatische Aktualisierung gegen einen lokalen Feed, installiert nichts) — `selftest_update.rs`;
-//! quit (Beenden und Herunterfahren mit offenen Editoren und laufender Aufnahme) — `selftest_safety.rs`.
+//! quit (Beenden und Herunterfahren mit offenen Editoren und laufender Aufnahme) — `selftest_safety.rs`;
+//! cards und screens (Karten mit der echten Maus, Wechsel von Auflösung und Skalierung) — `selftest_screens.rs`;
+//! audio (Ton in Bildschirmvideos, erzeugte Töne und echte Soundkarte) — `selftest_audio.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -39,8 +41,8 @@ use crate::settings::SettingsStore;
 use crate::store::Store;
 use crate::wm;
 
-const WINDOW_TESTS: [&str; 12] =
-    ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit", "cards", "screens"];
+const WINDOW_TESTS: [&str; 13] =
+    ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit", "cards", "screens", "audio"];
 
 /// Kindprozess von `links`: Knips mit `knips://pin` als einzigem Argument gestartet. Nach dem Start (und
 /// einer Pause, in der eine verspätete zweite Meldung ankäme) muss genau ein Aufruf angekommen sein.
@@ -141,6 +143,8 @@ pub fn run(args: &[String]) -> Option<i32> {
             Ok(())
         }
         "firstshot-roh" => crate::selftest_capture::firstshot_raw(&out),
+        // Spielt für `audio` das andere Programm, dessen Ton im Video landen soll.
+        "ton" => crate::selftest_audio::play(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1000)),
         other => {
             eprintln!("Unbekannter Test: {other}");
             return Some(2);
@@ -818,6 +822,7 @@ fn record(seconds: f64) -> Result<()> {
         show_cursor: true,
         show_clicks: true,
         microphone: false,
+        system_audio: false,
         hevc: false,
         path: path.clone(),
     };
@@ -1693,6 +1698,7 @@ fn video(out: &Path) -> Result<()> {
 
     // Variable Bildrate wie eine Bildschirmaufnahme: Export ≥ 24 fps, Bewegung bleibt erhalten.
     crate::selftest_media::vfr_export(out)?;
+    crate::selftest_media::exact_size(out)?;
 
     // Auto-Zensur im Video: stehendes Bild mit Kundendaten.
     if ocr::available() {
@@ -1796,6 +1802,7 @@ pub fn after_setup(app: &AppHandle) {
             "quit" => crate::selftest_safety::quit(&app, &out),
             "cards" => crate::selftest_screens::cards(&app, &out),
             "screens" => crate::selftest_screens::screens(&app, &out),
+            "audio" => crate::selftest_audio::audio(&app, &out),
             "startlink" => start_link_result(),
             _ => Ok(()),
         };

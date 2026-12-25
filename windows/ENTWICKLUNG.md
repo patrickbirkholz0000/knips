@@ -91,7 +91,7 @@ Alle zusammen: `scripts/selftest.ps1` (macht die CI). Nur einige in der CI, ohne
 | `capture` | echte Standbilder aller Monitore, Fensterliste, Fensteraufnahme, Bereichsaufnahme (nur Maße) |
 | `record [s]` | echte Bildschirmaufnahme mit kreisender Maus, Dauer und Größe; Export der Aufnahme ≥ 24 fps (Datei wird gelöscht) |
 | `track` | mitlaufender Balken in scrollendem Testvideo deckt zu jedem Zeitpunkt ab |
-| `video` | MP4-Export mit Kürzen + Balken, GIF-Export, Auto-Zensur im Video; Quelle mit variabler Bildrate (wie eine Aufnahme, Ø 9 fps): wirksam ≈ 30 fps, Export ≥ 24 fps, jedes Exportbild zeigt das Quellbild seiner Zeit; eine einzige neue Zeile in sonst stehendem Bild wird gelesen und zensiert, unveränderte Bilder nicht noch einmal gelesen |
+| `video` | MP4-Export mit Kürzen + Balken, GIF-Export, Auto-Zensur im Video; Quelle mit variabler Bildrate (wie eine Aufnahme, Ø 9 fps): wirksam ≈ 30 fps, Export ≥ 24 fps, jedes Exportbild zeigt das Quellbild seiner Zeit; eine einzige neue Zeile in sonst stehendem Bild wird gelesen und zensiert, unveränderte Bilder nicht noch einmal gelesen; Größen, die keine Vielfachen von 16 sind (700 × 500, 1920 × 1080), kommen Punkt für Punkt durch Lesen, Export und GIF |
 | `perf` | Zeiten: Standbild, 1×+PNG, Texterkennung |
 | `hotkeys` | Kürzel über RegisterHotKey und Tastatur-Hook mit simulierten Tastendrücken (auch Druck, Win-Kombination, einzelne Tasten Pos1 und F8); ein Loslassen, das den Hook nie erreicht hat, blockiert das Kürzel nicht (nach 2,5 s zählt der nächste Druck wieder, eine eben gemeldete Taste bleibt Wiederholung); hat ein anderes Programm das Kürzel (`hotkeys::occupy`), übernimmt der Hook Strg+Alt+F10, Ende bleibt nicht registriert und löst nichts aus, wieder frei löst es aus; Tastennamen und AltGr-Erkennung auf dem deutschen und US-Layout (`probe_layout` lädt sie kurz) |
 | `hotkeyrecord` | Kürzel ändern wie ein Nutzer: Einstellungen → Tastaturkürzel, Knopf anklicken (im Fenster und einmal mit simulierter Maus), Tasten per `SendInput` als fremde Eingabe (nicht `OWN_INJECT`). Nur „A“, Umschalt+A, Pos1, Strg+Umschalt+K/L, Umschalt+F7 und Entf: Ereignis `hotkey-recorded`, Einstellung, Anzeige, das neue Kürzel löst aus, das alte nicht mehr; einzelne Tasten zum Tippen mit Hinweis „… wirkt jetzt überall“ (`data-hotkey-note`), Kombinationen und F-Tasten ohne; Pos1 kommt in der Seite im Vordergrund nicht an, eine freie Taste schon; Ende, das ein anderes Programm hat (`hotkeys::occupy`), steht als „Von einer anderen App belegt“ da, wieder frei löst es aus; ein Zeichen per Unicode-Eingabe (VK_PACKET, keine Taste) → `invalid` mit Rückmeldung unter dem Kürzel, die Aufnahme läuft weiter; Esc bricht ab, Rücktaste entfernt, zweiter Klick beendet; Fokus weg oder Fenster zu beendet die Aufnahme; Druck (Hook-Kürzel) löst aus, während die Einstellungen vorn sind. Jede Taste mit Zahl der Hook-Aufrufe im Log. Ausführen ist durch eine Liste ersetzt, nimmt nie auf. Bilder `kuerzel-*.png` (auch dunkel) |
@@ -111,6 +111,7 @@ Alle zusammen: `scripts/selftest.ps1` (macht die CI). Nur einige in der CI, ohne
 | `storage` | Umzug aus dem Installationsordner (bis 1.0.0) an den Ort der App-Kennung, Zwischendateien (Start: alles, regelmäßig: nur Altes, Pins bleiben), Video-Vorschaubilder gehen mit Löschen/„Originale löschen“, Ablauf nach der Frist (geöffnete bleiben), Papierkorb-Erkennung (lokal ja, `\\localhost\C$` nein); in der CI der Druck-Tasten-Vermerk in `HKCU\Software\Knips` |
 | `safety` | Es geht nichts verloren (ohne Fenster, läuft auch in der Attrappe): Ablageordner weg → `Bilder\Knips` mit Hinweis, beide weg → Aufnahme bleibt in Knips unter ihrem Namen, wird einmal erklärt, verfällt nicht und kommt von selbst in den Ordner, sobald er wieder da ist (die zensierte Fassung, nicht das Original); Ordner verschwindet vor dem Speichern im Editor; Absturz mittendrin (Eintrag ohne Datei, Original ohne oder mit zerrissenem Eintrag, halb gelöscht, abgelaufen, schon bearbeitet → bleibt unberührt); Löschen, während die Datei noch ausweicht; unlesbare Einstellungen. Unter Windows dazu Videos, Ablage auf einem zweiten Laufwerk, eine Datei, die ein anderes Programm festhält (Fehler, alte Fassung bleibt; kurz festgehalten → klappt trotzdem) und die Videogrößen, die der H.264-Encoder annehmen muss, auch von sehr kleinen Bereichen |
 | `quit` | Beenden und Herunterfahren (echte Fenster und Maus, beendet nicht wirklich: `quit::TEST_LEFT`): Bild-Editor mit frischem Zensurbalken speichert und schließt sich, Video-Editor fragt (Abbrechen → Knips läuft weiter, Speichern, Verwerfen), laufende Aufnahme und Scroll-Screenshot werden abgeschlossen, festgehaltene Datei → Meldung, Knips und Editor bleiben offen; dasselbe über `WM_QUERYENDSESSION` (`session::test::query`) mit Zeiten und Grund; Abschluss im letzten Moment und Rettung beim nächsten Start; Platte fast voll vor und während einer Aufnahme; kleine Bereiche (zu schmale lehnt Knips ab, 400 × 20 wird ein Video). Bild `beenden-rueckfrage-video.png` |
+| `audio` | Ton im Video (nur Windows). Mit erzeugten Tönen auf jedem Rechner: Mikrofon und Computerton gemischt in einer Spur, auf 5 ms am Bild, auch im gekürzten Export und wenn der Hardware-Encoder nach drei Bildern aufgibt; nur Mikrofon, nur Computerton, keins von beidem; Symbole in der Leiste (`leiste-ton.png`), Hinweis und Erklärung ohne Mikrofon. Mit echten Geräten nur in der CI: `scripts/sound-card.ps1` richtet eine virtuelle Soundkarte ein, ein zweiter Prozess (`--selftest ton`) spielt einen Dauerton und zu jeder vollen Sekunde der Systemuhr einen Schlag. Geprüft werden „alles außer Knips“, das Ausgabegerät (Weg unter Windows 10) und das Mikrofon: richtiger Ton, keine Aussetzer oder Sprünge, Schläge zur richtigen Zeit im Video; dazu verweigerter Mikrofonzugriff |
 
 Aktualisierung von Ende zu Ende: `scripts/update-test.ps1` (nur CI, installiert wirklich; Schritt „Aktualisierung
 (Ende zu Ende)“ in `windows.yml`, einzeln mit `-f selbsttests=update`).
@@ -310,12 +311,37 @@ HTTPS, keine HTTP-Ausnahme, Installer passiv, Schlüssel im Minisign-Format). Re
 - **Unterbrochen:** Eine Aufnahme ohne Abschluss (Absturz, Stromausfall) ist unter Windows nicht lesbar. Sie bleibt nicht
   als Rest liegen; abgeschlossene, aber noch nicht abgelegte holt der nächste Start.
 
+## Ton in Bildschirmvideos
+
+Wie auf dem Mac: Computerton an („Computerton aufnehmen“, `recordingSystemAudio`), Mikrofon aus, beides unter Einstellungen →
+Bildschirmaufnahme → Ton. Die Leiste zeigt je Quelle ein Symbol. Im Video steht am Ende eine Tonspur (AAC, 48 kHz), weil
+Browser und die meisten Player nur die erste abspielen: mit Computerton Stereo (192 kbit/s), nur mit Mikrofon Mono (128 kbit/s).
+
+- **Computerton** (`win/media/audio.rs`): Ab Build 20348, also unter Windows 11, liefert Windows alles, was andere Programme
+  abspielen, egal auf welchem Gerät (WASAPI Process Loopback, Knips samt WebView2 ausgenommen). Unter Windows 10 nimmt Knips
+  auf, was aus dem Standardgerät und dem Kommunikationsgerät kommt, und folgt ihnen, wenn jemand Kopfhörer ansteckt. Dort ist
+  dann auch zu hören, was Knips selbst abspielt.
+- **Mikrofon:** das Standardgerät mit allen Kanälen, die es hat; davon zählen die ersten beiden. Rechnet Windows selbst auf Mono
+  um, summiert es alle Kanäle, und ein Audio-Interface käme um ein Vielfaches zu laut an.
+- **Mischen** (`knips_core::audio`, Kern-Tests): Jeder Block trägt die Systemuhr, dieselbe wie die Bilder, und kommt an seine
+  Stelle. Lücken werden zu Stille (Lautsprecher ohne Ton liefern gar keine Blöcke), Überlappungen fallen weg. Die Uhr eines
+  Tongeräts geht nie genau wie die des Rechners; das gleicht der Mischer unhörbar aus, höchstens einen Wert je Block. Bis 0,8
+  bleibt jeder Wert unverändert, darüber begrenzt er sanft auf höchstens 0,95.
+- **Eine Quelle fehlt:** Die Aufnahme läuft ohne sie weiter, die Einblendung sagt es sofort, und nach dem Speichern erklärt ein
+  Dialog den Grund (`Recorder::sound_problems`, „Im Video fehlt Ton“). Verschwindet ein Gerät unterwegs, sucht Knips es 3 s lang
+  wieder: Bluetooth-Kopfhörer wechseln den Betrieb, sobald ihr Mikrofon angeht. Rechner ganz ohne Ausgabegerät nehmen still auf.
+- **Encoder gewechselt:** Gibt der Hardware-Encoder bei den ersten Bildern auf, beginnt der Schreiber noch einmal ohne ihn. Der Ton
+  vom Anfang ist dafür aufgehoben (`Mp4Writer::keep_audio`).
+- **Export:** Beim Kürzen schneidet Knips den Ton auf den Wert genau (`export::Soundtrack`). Der AAC-Encoder übergeht Lücken in den
+  Zeitstempeln, deshalb füllt `write_pcm` sie vorher mit Stille.
+
 ## Bildschirme kommen und gehen
 
 Auflösung, Skalierung, Dock und Beamer ändern sich bei laufendem Knips. `session::watch_screens` meldet das
 (`WM_DISPLAYCHANGE`, `WM_DPICHANGED`, `WM_SETTINGCHANGE`; 400 ms Ruhe abwarten), `app::screens_changed` richtet alles neu aus:
 
-- Karten kommen wieder an ihre Ecke. Pins und die Scroll-Leiste, die außerhalb lägen, rücken auf den nächsten Bildschirm
+- Karten kommen wieder an ihre Ecke, auch die einer Aufnahme, die wegen des Wechsels endete (`Cards::show` fragt nach dem
+  Bildschirm von jetzt, nicht nach dem vom Beginn). Pins und die Scroll-Leiste, die außerhalb lägen, rücken auf den nächsten Bildschirm
   (`IRect::pulled_in`, `wm::pull_in`).
 - Ein offenes Auswahl-Overlay bricht ab, denn sein Standbild passt nicht mehr.
 - „Letzter Bereich“ gilt nur, solange der ganze Bereich noch auf einen Bildschirm passt. Sonst sagt Knips das und öffnet die
@@ -515,6 +541,10 @@ CI 25.12.2026 (Links, Zwischenablage, Warten auf die Zensur wie auf dem Mac): al
 Schalter, Absender, Quelle „Link“, Text erst nach Rückfrage; die zensierte Fassung ersetzt das Original in der Zwischenablage.
 CI 25.12.2026 (Beenden, Herunterfahren, Rettung): 23 von 24 Selbsttests grün, `quit` auf Anhieb. `safety` fand, dass der
 H.264-Encoder von Windows Videos unter 48 Pixeln je Kante ablehnt: Aufnahmen flacher Bereiche begannen nie (behoben).
+CI 25.12.2026 (Bilder und Videos in der richtigen Größe, Bildschirmwechsel): 25 von 27 Selbsttests grün, `safety`, `quit` und
+`import` dabei. `cards` und `screens` liefen zum ersten Mal und fanden drei Fehler (behoben): „Kopiert“ lag 1,1 s über der Karte und
+schluckte Klicks auf ihre Knöpfe; Karten einer Aufnahme, die ein Bildschirmwechsel beendet hatte, lagen nach den alten Maßen; Videos,
+deren Kanten keine Vielfachen von 16 sind, kamen gestaucht aus dem Export.
 
 ## Windows-Ausgaben und ältere Versionen
 
@@ -537,9 +567,8 @@ H.264-Encoder von Windows Videos unter 48 Pixeln je Kante ablehnt: Aufnahmen fla
   (Stopp-Leiste bei Vollbild; Karten und Menü verschwinden beim Start). „In Bildschirmübertragungen verbergen“ ist
   dort gesperrt (`captureExclusionSupported`).
   `SetIsCursorCaptureEnabled` (ab 2004) und `SetIsBorderRequired` (ab Windows 11) sind optional.
-- **Mikrofon:** Desktop-Apps fragt Windows 10 nicht; verweigert/fehlt es, läuft die Aufnahme ohne Ton weiter,
-  die Einblendung sagt es sofort, nach dem Speichern erklärt ein Dialog die Datenschutz-Schalter
-  (`Recorder::warnings`, Knopf `ms-settings:privacy-microphone`).
+- **Mikrofon:** Windows fragt bei Desktop-Apps nicht nach. Ist der Zugriff aus, sagt es die Einblendung beim Start, und der
+  Dialog nach dem Speichern führt mit einem Knopf zu den Datenschutz-Schaltern (`ms-settings:privacy-microphone`).
 - **Abstürze:** Panic-Hook (`crash.rs`) schreibt Thread, Stelle und Rückverfolgung ins Log; Wächter setzen
   „Overlay aktiv“, „Overlay wird vorbereitet“ und den Aufnahme-Zustand auch nach einem Panic zurück.
 
@@ -574,6 +603,9 @@ H.264-Encoder von Windows Videos unter 48 Pixeln je Kante ablehnt: Aufnahmen fla
 - Scroll-Screenshots höchstens `stitch::MAX_HEIGHT` = 30 000 px (Canvas des Editors); dann endet die
   Aufnahme von selbst mit Hinweis. Behalten werden nur die neuen Zeilen, nicht jedes Einzelbild.
 
+- H.264 speichert Blöcke von 16 × 16 Pixeln. Der Decoder von Windows gibt deshalb aufgefüllte Bilder heraus (704 × 512 für 700 × 500,
+  1920 × 1088 für 1080p) und sagt das oft erst mit dem ersten Bild. Was davon zu sehen ist, steht in
+  `MF_MT_MINIMUM_DISPLAY_APERTURE` (`pure::visible_part`). Bis 1.0.2 stauchte der Export solche Videos um ein paar Pixel.
 - Media-Foundation-H.264 schreibt sonst B-Bilder ohne Edit-Liste → alle Zeitstempel ein Bild zu spät.
   Encoder deshalb mit `CODECAPI_AVEncMPVDefaultBPictureCount = 0`; der Leser zählt das erste Bild als 0.
 - Erstes Bild: Desktop Duplication kann als Meldung nur den Mauszeiger liefern (`LastPresentTime` = 0) — die

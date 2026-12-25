@@ -28,6 +28,8 @@ mod selftest_hotkeys;
 #[cfg(feature = "dev")]
 mod selftest_media;
 #[cfg(feature = "dev")]
+mod selftest_audio;
+#[cfg(feature = "dev")]
 mod selftest_safety;
 #[cfg(feature = "dev")]
 mod selftest_screens;

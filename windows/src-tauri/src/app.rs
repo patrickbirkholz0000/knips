@@ -193,6 +193,11 @@ impl Knips {
     /// Hinweis mit Knopf, der eine Windows-Einstellungsseite (`ms-settings:…`) öffnet, und „Schließen“.
     pub fn alert_with_settings(&self, title: &str, message: &str, button: &str, url: &'static str) {
         log::warn!("{title}: {message}");
+        #[cfg(feature = "dev")]
+        if let Some(shown) = TEST_ALERTS.lock().as_mut() {
+            shown.push(format!("{title}: {message}"));
+            return;
+        }
         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
         self.app
             .dialog()

@@ -348,8 +348,11 @@ export function Recording({ boot: { settings: s, hotkeyLabels, hevcAvailable, me
       </Section>
       <Section
         title="Ton"
-        footer="Desktop-Apps fragt Windows meist nicht nach: Unter Datenschutz → Mikrofon müssen „Zugriff auf das Mikrofon“ und „Desktop-Apps den Zugriff erlauben“ an sein. Fehlt der Zugriff, sagt Knips Bescheid und das Video bleibt ohne Ton."
+        footer="Mit beidem landen deine Stimme und der Computerton zusammen in einer Tonspur. Fürs Mikrofon müssen in Windows unter Datenschutz → Mikrofon „Zugriff auf das Mikrofon“ und „Desktop-Apps den Zugriff erlauben“ an sein. Fehlt der Zugriff, sagt Knips Bescheid."
       >
+        <Row title="Computerton aufnehmen" description="Was aus anderen Apps kommt, etwa die Stimme im Videocall.">
+          <Switch on={s.recordingSystemAudio} onChange={(v) => set({ recordingSystemAudio: v })} label="Computerton aufnehmen" />
+        </Row>
         <Row title="Mikrofon aufnehmen" description="Für gesprochene Erklärungen.">
           <Switch on={s.recordingMicrophone} onChange={(v) => set({ recordingMicrophone: v })} label="Mikrofon aufnehmen" />
         </Row>

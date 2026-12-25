@@ -94,6 +94,17 @@ html[data-view="scroll-controls"] :focus-visible {
   background: var(--k-accent-soft);
 }
 
+/* In Windows sind die Animationseffekte aus (Barrierefreiheit, oft auch über Remotedesktop): Alles steht gleich an seinem Platz. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 1ms !important;
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
 /* Kontrastdesigns (siehe tokens.css): Fokus und Maus über einem Knopf waren teils nur ein Schatten oder eine Fläche. Was gerade
    nicht geht, hat im Design eine eigene Farbe und wird nicht zusätzlich blass. */
 @media (forced-colors: active) {

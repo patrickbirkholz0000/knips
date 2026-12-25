@@ -19,6 +19,9 @@ use crate::wm;
 
 pub const LABEL: &str = "cards";
 
+/// Bis dahin ist eine geschlossene Karte hinausgeglitten (`LEAVE_MS` in Cards.tsx).
+const LEAVE: Duration = Duration::from_millis(300);
+
 pub fn spec() -> wm::Spec {
     wm::Spec::floating(LABEL, "cards", (cards::CARD_WIDTH + 2.0 * cards::PADDING, 200.0))
 }
@@ -98,7 +101,14 @@ impl Cards {
         };
         self.publish();
         if empty {
-            self.hide();
+            std::thread::spawn(|| {
+                std::thread::sleep(LEAVE);
+                let cards = &knips().cards;
+                let still = cards.inner.lock().cards.is_empty();
+                if still {
+                    cards.hide();
+                }
+            });
         }
     }
 
@@ -259,8 +269,12 @@ impl Cards {
             return;
         }
         let Some(window) = wm::get(&knips().app, LABEL) else { return };
-        if !any || width < 1.0 || height < 1.0 {
+        if width < 1.0 || height < 1.0 {
             self.hide();
+            return;
+        }
+        if !any {
+            // Die letzte Karte gleitet gerade hinaus.
             return;
         }
         let s = wm::scale(&monitor);

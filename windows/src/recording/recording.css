@@ -75,8 +75,9 @@
 }
 .countdown .cancel:hover { background: var(--k-dark-hover); }
 
+/* Ohne Animationseffekte bleibt der Ring voll, die Ziffer zählt (siehe theme.css). */
 @media (prefers-reduced-motion: reduce) {
-  .rec-dot, .countdown .num, .countdown .ring .run { animation: none; }
+  .countdown .ring .run { animation: none; }
 }
 
 /* Kontrastdesigns (siehe tokens.css) */

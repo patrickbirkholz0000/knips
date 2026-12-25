@@ -281,7 +281,7 @@ struct EditorRootView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.spring(duration: 0.3), value: model.toast)
+            .animation(Brand.motion(.spring(duration: 0.3)), value: model.toast)
             .padding(.horizontal, EditorChrome.margin)
             EditorStatusBar(model: model, canvas: canvas)
         }

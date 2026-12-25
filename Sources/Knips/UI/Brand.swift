@@ -101,6 +101,14 @@ enum Brand {
     /// Kleine Überschrift in Versalien mit Sperrung (`AUFNAHME`, `ZULETZT`).
     static let overlineTracking: CGFloat = 0.9
 
+    // MARK: Bewegung
+
+    /// Animation, bei der sich etwas bewegt. Ist in den Bedienungshilfen „Bewegung reduzieren“ an, gibt es keine: Dann steht
+    /// alles gleich an seinem Platz. Ein- und Ausblenden und Farbwechsel brauchen das nicht.
+    static func motion(_ animation: Animation) -> Animation? {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : animation
+    }
+
     // MARK: Intern
 
     private static func resolve(family: String, size: CGFloat, weight: Font.Weight) -> NSFont? {

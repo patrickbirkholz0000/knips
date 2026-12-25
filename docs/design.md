@@ -63,6 +63,12 @@ Radien: Felder/Knöpfe 10, Karten 14, Panels/Menü 16, Dialoge 22, Pillen rund. 
 Schatten kaum (`0 1 2 rgba(21,22,26,.04)`). Zeilen in Karten 14–16 hoch gepolstert, Trennlinie `line`
 eingerückt. Seitenränder 28–32. Fokusrahmen: 3 px `accentSoft` um Felder; Tastaturfokus sichtbar.
 
+## Bewegung
+
+Karten gleiten von links herein und dorthin wieder hinaus (0,3 s), Hinweise blenden ein und aus (0,25 s), alles andere
+wechselt in 0,1 bis 0,2 s. Dauerhaft bewegt sich nur die Aufnahmelampe. Hat jemand Bewegung abgeschaltet (macOS „Bewegung
+reduzieren“, Windows „Animationseffekte“), steht alles gleich an seinem Platz: `Brand.motion` bzw. `src/shared/theme.css`.
+
 ## Logo und Wortmarke
 
 **Zeichen:** Vier Auswahl-Ecken (die Auswahl) und ein Balken darin (die Zensur). Einheiten 0..100:

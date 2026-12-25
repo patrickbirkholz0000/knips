@@ -492,7 +492,7 @@ struct CountdownDial: View {
             }
             .frame(width: Self.diameter, height: Self.diameter)
             .darkSurface(Circle())
-            .animation(.spring(duration: 0.35), value: number)
+            .animation(Brand.motion(.spring(duration: 0.35)), value: number)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Aufnahme beginnt in \(number)")
             Button(action: cancel) { Text("Abbrechen") }

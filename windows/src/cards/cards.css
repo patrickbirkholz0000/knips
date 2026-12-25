@@ -15,10 +15,11 @@
 .card-anim {
   width: 100%; height: 100%;
   animation: card-in 0.3s cubic-bezier(0.3, 1.2, 0.5, 1) both;
-  transition: transform 0.28s cubic-bezier(0.3, 1, 0.5, 1), opacity 0.28s ease-out;
 }
-.card-anim.leaving { transform: translateX(-260px); opacity: 0; pointer-events: none; }
+/* Hinaus mit einer eigenen Animation: Ein Übergang käme gegen die beendete von eben nicht an, die mit `both` weiter gilt. */
+.card-anim.leaving { animation: card-out 0.28s cubic-bezier(0.3, 1, 0.5, 1) both; pointer-events: none; }
 @keyframes card-in { from { transform: translateX(-260px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes card-out { to { transform: translateX(-260px); opacity: 0; } }
 
 .card-wrap {
   border-radius: 12px;

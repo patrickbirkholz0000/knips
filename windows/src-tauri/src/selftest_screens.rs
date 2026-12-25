@@ -1,12 +1,13 @@
 //! Selbsttests mit echter Maus und umgestelltem Bildschirm (Feature `dev`, nur auf Rechnern ohne Nutzer):
 //!
 //! - `cards`: Klicks auf die Karten nach einer Aufnahme. Fläche und Knöpfe tun genau das Ihre, auch in der zweiten
-//!   Spalte; in den Explorer gezogen liegt dort eine Kopie; fehlt die Datei, sagt Knips das.
+//!   Spalte; in den Explorer gezogen liegt dort eine Kopie; fehlt die Datei, sagt Knips das. Beim Erscheinen von Karten,
+//!   Menü und Einblendung blitzt nichts Altes auf.
 //! - `screens`: Auflösung und Skalierung ändern sich, während Knips läuft. Karten, angepinnte Bilder, Auswahl, Scroll- und
 //!   Videoaufnahme und „Letzter Bereich“ kommen damit zurecht. Ein verlorenes Symbol in der Taskleiste kommt wieder.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use knips_core::geometry::IRect;
@@ -21,6 +22,7 @@ use crate::app::{knips, TEST_ALERTS};
 use crate::hud::TEST_SHOWN;
 use crate::recording::SAVING;
 use crate::selftest::{eventually, probe, shoot};
+use crate::selftest_capture::Sampler;
 use crate::selftest_safety::{alerts, file, is_open, known, new_video, recording_of, wait_js, Checks};
 use crate::{tray, wm};
 
@@ -269,7 +271,79 @@ pub fn cards(app: &AppHandle, out: &Path) -> Result<()> {
     drop(waiting);
     let gone = eventually(3, || !visible());
     check.ok("Dauert es, steht der Hinweis, bis alles gespeichert ist", told && text == SAVING && gone, format!("erschienen {told}, danach „{text}“, am Ende weg {gone}"));
+    nothing_old(app, &mut check)?;
     check.done()
+}
+
+const RED: [u8; 3] = [230, 20, 20];
+const GREEN: [u8; 3] = [20, 200, 20];
+/// Häkchen der Einblendung (`--k-dark-success`).
+const DONE: [u8; 3] = [76, 197, 142];
+
+/// Einfarbige Aufnahme: An ihr ist zu sehen, ob irgendwo noch eine alte steht.
+fn plain([r, g, b]: [u8; 3]) -> Result<CaptureItem> {
+    let k = knips();
+    let item = k.store.add_image(RgbaImage::from_pixel(640, 400, [r, g, b, 255].into()), 1.0, None, None)?;
+    k.store.settled(item.id).context("Aufnahme")
+}
+
+/// Karten, Menü und Einblendung versteckt Knips nur. Erscheinen sie wieder, darf nichts von vorhin aufblitzen: Filmt den
+/// Bildschirm dabei und sucht auf jedem Bild nach der alten Farbe.
+fn nothing_old(app: &AppHandle, check: &mut Checks) -> Result<()> {
+    println!("Nichts Altes blitzt auf (je Bild: Zeit, alte und neue Bildpunkte):");
+    let k = knips();
+    let m = monitors::primary();
+    let mut film = |name: &str, place: IRect, old: [u8; 3], new: Option<[u8; 3]>, show: &dyn Fn()| -> Result<()> {
+        pause(500);
+        let start = Instant::now();
+        let sampler = Sampler::start(m.clone(), place.offset(-m.rect.x, -m.rect.y), start)?;
+        show();
+        pause(1200);
+        let frames = sampler.finish();
+        let count = |image: &RgbaImage, color: [u8; 3]| image.pixels().filter(|p| (0..3).all(|i| p.0[i].abs_diff(color[i]) < 30)).count();
+        let clean = frames.iter().all(|(_, image)| count(image, old) == 0);
+        let arrived = new.is_none_or(|new| frames.last().is_some_and(|(_, image)| count(image, new) > 200));
+        let seen: Vec<String> = frames.iter().map(|(ms, image)| format!("{ms} ms {}/{}", count(image, old), new.map_or(0, |new| count(image, new)))).collect();
+        check.ok(name, clean && arrived && frames.len() > 1, seen.join(" · "));
+        Ok(())
+    };
+
+    for all in [false, true] {
+        let old = plain(RED)?;
+        let window = show_cards(app, std::slice::from_ref(&old), &m)?;
+        let place = area(&window)?;
+        if all { k.cards.dismiss_all() } else { k.cards.dismiss(old.id) }
+        eventually(3, || !window.is_visible().unwrap_or(true));
+        let new = plain(GREEN)?;
+        film(if all { "Karte nach „Alle schließen“" } else { "Karte nach „Schließen“" }, place, RED, Some(GREEN), &|| k.cards.show(new.clone(), m.clone()))?;
+        k.cards.dismiss_all();
+    }
+
+    let at = Some((m.rect.x + 700, m.rect.bottom() - 10));
+    for _ in 0..4 {
+        plain(RED)?;
+    }
+    crate::menu::show(app, at);
+    let menu = opened(app, crate::menu::LABEL).context("kein Menü")?;
+    if !wait_js(&menu, "document.querySelectorAll('.mp-recent img').length", "4", 8) {
+        bail!("Menü zeigt die letzten Aufnahmen nicht");
+    }
+    pause(800);
+    let place = area(&menu)?;
+    crate::menu::close(app);
+    eventually(3, || !menu.is_visible().unwrap_or(true));
+    for _ in 0..4 {
+        plain(GREEN)?;
+    }
+    film("Menü mit neuen Aufnahmen", place, RED, Some(GREEN), &|| crate::menu::show(app, at))?;
+    crate::menu::close(app);
+
+    k.hud.show("Kopiert", "check");
+    let hud = opened(app, crate::hud::LABEL).context("keine Einblendung")?;
+    pause(500);
+    let place = area(&hud)?;
+    eventually(4, || !hud.is_visible().unwrap_or(true));
+    film("Einblendung mit anderem Text", place, DONE, None, &|| k.hud.show("Die Datei ist nicht mehr da – verschoben oder gelöscht", "error"))
 }
 
 // ------------------------------------------------------------------ screens

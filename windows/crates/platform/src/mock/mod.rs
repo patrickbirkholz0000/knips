@@ -1003,6 +1003,12 @@ pub mod testdisplay {
     pub fn set_contrast_theme(on: bool) -> Result<()> {
         bail!("Kontrastdesign ({on}) gibt es nur unter Windows")
     }
+    pub fn animations() -> bool {
+        true
+    }
+    pub fn set_animations(on: bool) -> Result<()> {
+        bail!("Animationseffekte ({on}) gibt es nur unter Windows")
+    }
 }
 
 pub mod testusage {

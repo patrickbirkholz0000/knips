@@ -147,7 +147,7 @@ import UniformTypeIdentifiers
     func dismiss(_ id: UUID) {
         timers[id]?.cancel()
         timers[id] = nil
-        withAnimation(.spring(duration: 0.28)) { model.cards.removeAll { $0.id == id } }
+        withAnimation(Brand.motion(.spring(duration: 0.28))) { model.cards.removeAll { $0.id == id } }
         if model.hovered == id { model.hovered = nil }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in self?.layout(animated: false) }
     }
@@ -394,8 +394,8 @@ struct QuickAccessRoot: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.spring(duration: 0.3, bounce: 0.15), value: model.cards)
-        .animation(.spring(duration: 0.3, bounce: 0.15), value: model.rows)
+        .animation(Brand.motion(.spring(duration: 0.3, bounce: 0.15)), value: model.cards)
+        .animation(Brand.motion(.spring(duration: 0.3, bounce: 0.15)), value: model.rows)
         .animation(.easeOut(duration: 0.12), value: model.hovered)
     }
 }

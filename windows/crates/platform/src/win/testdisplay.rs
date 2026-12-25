@@ -18,7 +18,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_AVAILABLE, HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SendMessageTimeoutW, SystemParametersInfoW, HWND_BROADCAST, SMTO_ABORTIFHUNG, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETHIGHCONTRAST, WM_SETTINGCHANGE,
+    SendMessageTimeoutW, SystemParametersInfoW, HWND_BROADCAST, SMTO_ABORTIFHUNG, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_GETCLIENTAREAANIMATION,
+    SPI_SETCLIENTAREAANIMATION, SPI_SETHIGHCONTRAST, WM_SETTINGCHANGE,
 };
 
 use knips_core::RgbaImage;
@@ -213,6 +214,21 @@ pub fn set_contrast_theme(on: bool) -> Result<()> {
     // SAFETY: Struktur mit ihrer Größe; der Name lebt bis nach dem Aufruf.
     unsafe { SystemParametersInfoW(SPI_SETHIGHCONTRAST, contrast.cbSize, Some(&mut contrast as *mut _ as *mut _), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) }
         .context("Kontrastdesign umstellen")
+}
+
+/// Sind die Animationseffekte an (Einstellungen → Barrierefreiheit → Visuelle Effekte)?
+pub fn animations() -> bool {
+    let mut on = 1i32;
+    // SAFETY: `on` ist ein BOOL und überlebt den Aufruf.
+    let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut i32 as *mut _), Default::default()) };
+    read.is_err() || on != 0
+}
+
+/// Animationseffekte ein- oder ausschalten.
+pub fn set_animations(on: bool) -> Result<()> {
+    // SAFETY: Hier steht der Wert selbst an der Stelle des Zeigers.
+    unsafe { SystemParametersInfoW(SPI_SETCLIENTAREAANIMATION, 0, Some(on as usize as *mut _), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) }
+        .context("Animationseffekte umstellen")
 }
 
 fn header(name: &str, kind: i32, size: usize) -> Result<DISPLAYCONFIG_DEVICE_INFO_HEADER> {

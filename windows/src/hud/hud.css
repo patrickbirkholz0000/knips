@@ -13,14 +13,15 @@
     0 4px 10px -5px color-mix(in srgb, var(--k-dark) 70%, transparent); /* bleibt in den 9 px unter der Pille */
   font-size: 13px; font-weight: 500; white-space: nowrap;
   animation: hud-in 0.22s var(--k-ease) both;
-  transition: opacity 0.25s ease-out;
 }
 .hud > span { overflow: hidden; text-overflow: ellipsis; }
-.hud.fading { opacity: 0; }
+/* Eigene Animation wie bei den Karten (cards.css): Ein Übergang käme gegen die beendete von eben nicht an. */
+.hud.fading { animation: hud-out 0.25s ease-out both; }
 .hud svg { flex: none; color: var(--k-dark-accent); }
 .hud.ok svg { color: var(--hud-success); }
 .hud.error svg { color: var(--k-dark-ink); }
 @keyframes hud-in { from { opacity: 0; transform: translateY(4px) scale(0.97); } }
+@keyframes hud-out { to { opacity: 0; } }
 
 /* Kontrastdesigns (siehe tokens.css) */
 @media (forced-colors: active) {

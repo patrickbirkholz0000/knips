@@ -425,15 +425,15 @@ fn run_raw_child(out: &Path, empty_first: bool) -> Result<bool> {
 
 // ------------------------------------------------------------------ Bildschirm während das Overlay erscheint
 
-/// Zweite Desktop-Duplication-Sitzung, die den Bereich der Testfläche fotografiert, bis `finish`.
-struct Sampler {
+/// Zweite Desktop-Duplication-Sitzung, die einen Bereich des Bildschirms filmt, bis `finish`.
+pub(crate) struct Sampler {
     stop: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<Vec<(u128, RgbaImage)>>,
 }
 
 impl Sampler {
     /// Startet und wartet, bis das erste Bild da ist. Zeiten in ms ab `t0`.
-    fn start(monitor: Monitor, local: IRect, t0: Instant) -> Result<Sampler> {
+    pub(crate) fn start(monitor: Monitor, local: IRect, t0: Instant) -> Result<Sampler> {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<(), String>>();
         let flag = stop.clone();
@@ -466,7 +466,7 @@ impl Sampler {
         }
     }
 
-    fn finish(self) -> Vec<(u128, RgbaImage)> {
+    pub(crate) fn finish(self) -> Vec<(u128, RgbaImage)> {
         self.stop.store(true, Ordering::SeqCst);
         self.thread.join().unwrap_or_default()
     }

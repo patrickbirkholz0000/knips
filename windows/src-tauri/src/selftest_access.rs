@@ -1,9 +1,10 @@
-//! Selbsttest `access` (Feature `dev`, nur auf Rechnern ohne Nutzer: stellt Textgröße, Kontrastdesign und Auflösung um): Knips mit
-//! dem, was man in Windows unter „Barrierefreiheit“ einstellt.
+//! Selbsttest `access` (Feature `dev`, nur auf Rechnern ohne Nutzer: stellt Textgröße, Kontrastdesign, Animationseffekte und
+//! Auflösung um): Knips mit dem, was man in Windows unter „Barrierefreiheit“ einstellt.
 //!
 //! - Größerer Text: Alle Fenster wachsen mit, aber nur so weit, wie der Bildschirm reicht. Nichts ist abgeschnitten, Klicks treffen,
 //!   angepinnte Bilder bleiben so groß wie auf dem Bildschirm. Das gilt auch, wenn sich die Textgröße ändert, während Knips läuft.
 //! - Kontrastdesign: Es kommt in den Fenstern an, und die durchsichtigen bleiben durchsichtig.
+//! - Animationseffekte aus: Karten springen, statt zu gleiten.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -34,10 +35,13 @@ pub fn prepare() -> Result<()> {
 }
 
 /// Stellt am Ende wieder her, was vorher eingestellt war — auch nach einem Fehler.
-struct Restore;
+struct Restore {
+    animations: bool,
+}
 
 impl Drop for Restore {
     fn drop(&mut self) {
+        let _ = testdisplay::set_animations(self.animations);
         let _ = testdisplay::set_contrast_theme(false);
         let _ = testdisplay::set_text_scale(100);
         testdisplay::restore();
@@ -47,7 +51,7 @@ impl Drop for Restore {
 pub fn access(app: &AppHandle, out: &Path) -> Result<()> {
     let k = knips();
     *TEST_ALERTS.lock() = Some(vec![]);
-    let _restore = Restore;
+    let _restore = Restore { animations: testdisplay::animations() };
     k.settings.update(|s| {
         s.show_quick_access = true;
         s.quick_access_auto_hide = false;
@@ -65,6 +69,7 @@ pub fn access(app: &AppHandle, out: &Path) -> Result<()> {
     pinned_and_selected(app, &mut check, out)?;
     recording(app, &mut check, out)?;
     while_running(app, &mut check)?;
+    motion(app, &mut check)?;
     contrast(app, &mut check, out)?;
     check.done()
 }
@@ -230,6 +235,39 @@ fn settings(app: &AppHandle) -> Result<WebviewWindow> {
     wait_js(&settings, "document.querySelectorAll('.st-check').length > 0 ? 'da' : ''", "da", 10);
     pause(500);
     Ok(settings)
+}
+
+// ------------------------------------------------------------------ Animationseffekte
+
+/// Die letzte Karte gleitet hinaus, dann verschwindet das Fenster. Sind die Effekte in Windows aus, ist sie gleich weg.
+fn motion(app: &AppHandle, check: &mut Checks) -> Result<()> {
+    println!("Animationseffekte:");
+    let k = knips();
+    let m = monitors::primary();
+    for on in [true, false] {
+        testdisplay::set_animations(on)?;
+        let item = shot(1, 1.0)?;
+        let cards = show_cards(app, std::slice::from_ref(&item), &m)?;
+        let known = wait_js(&cards, "matchMedia('(prefers-reduced-motion: reduce)').matches", if on { "false" } else { "true" }, 12);
+        // Merkt sich auf jedem Bild, wo die gehende Karte gerade ist.
+        let watch = "(() => {
+            window.gone = [];
+            const look = () => {
+                const card = document.querySelector('.card-anim.leaving');
+                if (card) window.gone.push(Math.round(new DOMMatrix(getComputedStyle(card).transform).m41));
+                if (window.gone.length < 200) requestAnimationFrame(look);
+            };
+            look();
+        })()";
+        probe(&cards, watch, Duration::from_secs(3))?;
+        k.cards.dismiss(item.id);
+        let hidden = eventually(3, || !cards.is_visible().unwrap_or(true));
+        let gone = probe(&cards, "window.gone.join(' ')", Duration::from_secs(5))?;
+        let between = gone.split(' ').filter_map(|x| x.parse::<i32>().ok()).filter(|x| (-250..-5).contains(x)).count();
+        let name = if on { "an: Die Karte gleitet hinaus, dann ist ihr Fenster weg" } else { "aus: Die Karte ist gleich weg" };
+        check.ok(name, known && hidden && if on { between > 1 } else { between == 0 }, format!("Lage je Bild: {gone}"));
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------ Kontrastdesign

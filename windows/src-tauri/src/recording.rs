@@ -60,7 +60,8 @@ fn sound_missing(problems: &[SoundProblem], sources: SoundSources) -> Option<Str
 }
 
 /// Nach dem Speichern: warum Ton fehlt. Desktop-Apps fragt Windows 10 nicht nach dem Mikrofon — der Schalter muss in den
-/// Datenschutz-Einstellungen an sein.
+/// Datenschutz-Einstellungen an sein. Ein Nein gilt, bis das Programm neu startet (in der CI gemessen: im selben Prozess wieder
+/// erlaubt → weiter verweigert, in einem neuen → geht).
 fn explain_missing_sound(problems: &[SoundProblem]) {
     let title = "Im Video fehlt Ton";
     let mut reasons: Vec<&str> = Vec::new();
@@ -72,7 +73,8 @@ fn explain_missing_sound(problems: &[SoundProblem]) {
     if problems.iter().any(|p| matches!(p, SoundProblem::Microphone(_))) {
         let message = format!(
             "{reasons}\n\nPrüfe unter Einstellungen → Datenschutz → Mikrofon, ob „Zugriff auf das Mikrofon“ und \
-             „Desktop-Apps den Zugriff auf das Mikrofon erlauben“ eingeschaltet sind und ob ein Mikrofon angeschlossen ist."
+             „Desktop-Apps den Zugriff auf das Mikrofon erlauben“ eingeschaltet sind und ob ein Mikrofon angeschlossen ist. \
+             Hast du den Zugriff gerade erst erlaubt, beende Knips einmal und öffne es neu."
         );
         knips().alert_with_settings(title, &message, "Mikrofon-Einstellungen öffnen", "ms-settings:privacy-microphone");
     } else {
@@ -408,6 +410,8 @@ impl Recording {
                         rec.end(&cancel, message);
                         return;
                     }
+                    // Gerade erst abgesteckt, als die Aufnahme noch nicht als laufend galt.
+                    rec.screens_changed();
                     // Einblendung ist aus Aufnahmen ausgeschlossen; Einzelheiten nach dem Speichern.
                     if let Some(missing) = missing {
                         knips().hud.show(&missing, "error");
@@ -452,6 +456,21 @@ impl Recording {
                 }
             }
         });
+    }
+
+    /// Bildschirm abgesteckt oder abgemeldet („Nur PC-Bildschirm“, Win+P): Windows schickt dann keine Bilder mehr, sagt es dem
+    /// Recorder aber nicht immer — die Aufnahme liefe sonst ohne Ende weiter. Eine andere Auflösung bemerkt der Recorder selbst.
+    pub fn screens_changed(&self) {
+        let (monitor, cancel) = {
+            let inner = self.inner.lock();
+            if inner.phase != Phase::Recording {
+                return;
+            }
+            (inner.monitor.clone(), inner.cancel.clone())
+        };
+        if monitor.is_some_and(|m| knips_platform::monitors::current(&m).is_none()) {
+            self.end(&cancel, "Der aufgenommene Bildschirm wurde getrennt.".into());
+        }
     }
 
     /// Die Aufnahme endet von selbst: speichern, was da ist, und sagen, warum.

@@ -350,6 +350,7 @@ fn screens_changed() {
         .map(|m| format!("{} {}×{} bei {},{} ({} %)", m.name, m.rect.width, m.rect.height, m.rect.x, m.rect.y, (m.scale * 100.0).round()))
         .collect();
     log::info!("Bildschirme geändert: {}", screens.join(" · "));
+    k.recording.screens_changed();
     k.scroll.screens_changed();
     k.cards.screens_changed();
     k.pins.screens_changed();

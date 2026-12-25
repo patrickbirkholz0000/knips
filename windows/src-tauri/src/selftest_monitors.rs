@@ -500,7 +500,11 @@ fn unplugged(app: &AppHandle, check: &mut Checks, name: &str, place: IRect, out:
     check.ok("Karten kommen auf den anderen, auch die der Aufnahme", eventually(5, || inside(&cards, home.work)) && state.cards.len() == 3, format!("{} Karten, {:?} in {:?}", state.cards.len(), area(&cards)?, home.work));
     shoot(app, cards.label(), out, "karten-abgesteckt.png")?;
     let visible = |w: &WebviewWindow| area(w).is_ok_and(|r| r.intersection(&home.work).is_some_and(|i| i.width * i.height * 2 > r.width * r.height));
-    check.ok("angepinntes Bild und Einstellungen auch", inside(&pin, home.work) && visible(&settings), format!("{:?}, {:?}", area(&pin)?, area(&settings)?));
+    check.ok("angepinntes Bild auch", inside(&pin, home.work), format!("{:?}", area(&pin)?));
+    // Gewöhnliche Fenster legt Windows 11 beim Abstecken selbst in die Taskleiste („Fenster minimieren, wenn ein Monitor getrennt wird“).
+    let minimized = settings.is_minimized().unwrap_or(false);
+    crate::commands::show_settings(app, None);
+    check.ok("Einstellungen öffnen dort wieder", eventually(5, || visible(&settings)), format!("vorher minimiert: {minimized}, {:?} in {:?}", area(&settings)?, home.work));
     close(app, &pin);
     close(app, &settings);
     k.cards.dismiss_all();

@@ -141,6 +141,8 @@ export const api = {
   openHistory: () => call<void>("open_history"),
   openUrl: (url: string) => call<void>("open_url", { url }),
   quitApp: () => call<void>("quit_app"),
+  /** Dieser Editor bleibt offen (Rückfrage abgebrochen, Speichern gescheitert): ein laufendes „Beenden“ abblasen. */
+  quitCancel: () => call<void>("quit_cancel"),
   /** Menü-Panel meldet seine Höhe (logische Pixel). */
   menuResize: (height: number) => call<void>("menu_resize", { height }),
   menuClose: () => call<void>("menu_close"),

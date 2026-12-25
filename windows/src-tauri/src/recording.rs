@@ -1,5 +1,11 @@
 //! Bildschirmaufnahme steuern (`RecordingController.swift`): Rahmen, Countdown, Leiste, Speichern.
+//!
+//! Nichts geht verloren: Endet eine Aufnahme von selbst (Bildschirm abgesteckt, Encoder-Fehler, Platte fast voll),
+//! speichert Knips das Video bis dahin und sagt, warum (`end`). Aufnahmen, die nie zu Ende kamen (Absturz,
+//! Herunterfahren), liegen als `aufnahme-<uuid>.mp4` im Temp-Ordner und kommen beim nächsten Start in die Ablage
+//! (`rescue_interrupted`).
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,30 +54,87 @@ fn microphone_hint(warnings: &[String]) {
 
 /// Die Aufnahme ließ sich nicht in die Ablage übernehmen (z. B. nicht lesbar): Datei nicht im
 /// Temp-Ordner liegen lassen, sondern in den Ablageordner legen und im Fehler nennen.
-fn rescue(temp: &std::path::Path, err: anyhow::Error) -> anyhow::Error {
+fn rescue(temp: &Path, err: anyhow::Error) -> anyhow::Error {
     if !temp.exists() {
         return err;
     }
-    let folder = knips().settings.save_folder();
-    paths::ensure(&folder);
-    let stem = format!("Knips Aufnahme {}", knips_core::format::file_date_now());
-    let mut target = folder.join(format!("{stem}.mp4"));
-    let mut n = 2;
-    while target.exists() {
-        target = folder.join(format!("{stem} ({n}).mp4"));
-        n += 1;
-    }
-    let moved = std::fs::rename(temp, &target).or_else(|_| std::fs::copy(temp, &target).map(|_| {
-        let _ = std::fs::remove_file(temp);
-    }));
-    match moved {
-        Ok(()) => anyhow::anyhow!("{err:#}\n\nDas Video liegt unbearbeitet unter {}", target.display()),
+    match knips().store.put_aside(temp, &format!("Knips Aufnahme {}", knips_core::format::file_date_now()), "mp4") {
+        Ok(target) => anyhow::anyhow!("{err:#}\n\nDas Video liegt unbearbeitet unter {}", target.display()),
         Err(e) => {
             log::warn!("Aufnahme nicht in die Ablage verschoben: {e}");
             anyhow::anyhow!("{err:#}\n\nDas Video liegt unter {}", temp.display())
         }
     }
 }
+
+// ------------------------------------------------------------------ Unterbrochene Aufnahmen
+
+const FILE_PREFIX: &str = "aufnahme-";
+
+/// Datei einer laufenden oder unterbrochenen Aufnahme im Temp-Ordner?
+pub fn is_recording_file(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    name.starts_with(FILE_PREFIX) && name.ends_with(".mp4")
+}
+
+/// Aufnahmen, die beim letzten Mal nie zu Ende kamen. Beim Start aufrufen, bevor eine neue laufen kann.
+pub fn interrupted() -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(paths::temp_dir()).into_iter().flatten().flatten();
+    entries.map(|e| e.path()).filter(|p| is_recording_file(p)).collect()
+}
+
+/// Holt unterbrochene Aufnahmen in die Ablage; unlesbare fallen weg. Blockiert (eigener Thread). Liefert die Zahl der
+/// geretteten.
+pub fn rescue_interrupted(files: Vec<PathBuf>) -> usize {
+    let k = knips();
+    let mut rescued = 0;
+    for file in files {
+        let info = knips_platform::media::probe(&file);
+        if !info.as_ref().is_ok_and(|i| i.duration > 0.5) {
+            log::info!("Unterbrochene Aufnahme nicht lesbar: {}", file.display());
+            let _ = std::fs::remove_file(&file);
+            continue;
+        }
+        let ended = std::fs::metadata(&file).and_then(|m| m.modified()).unwrap_or_else(|_| std::time::SystemTime::now());
+        // Pixel pro Punkt stehen nicht in der Datei: wie eine neue Aufnahme auf diesem Bildschirm.
+        let scale = if k.settings.get().recording_at_screen_size { 1.0 } else { knips_platform::monitors::at_cursor().scale };
+        match k.store.add_video_at(&file, scale, ended.into()) {
+            Ok(item) => {
+                rescued += 1;
+                if k.settings.get().show_quick_access {
+                    k.cards.show(item, knips_platform::monitors::at_cursor());
+                }
+            }
+            Err(err) => log::error!("Unterbrochene Aufnahme nicht übernommen: {err:#}"),
+        }
+    }
+    if rescued > 0 {
+        log::info!("{rescued} unterbrochene Aufnahmen gerettet");
+        k.hud.show("Unterbrochene Aufnahme gerettet", "check");
+    }
+    rescued
+}
+
+// ------------------------------------------------------------------ Speicherplatz
+
+/// So viel muss auf dem Laufwerk der Aufnahme frei bleiben. Eine volle Platte ließe sich nicht einmal mehr abschließen:
+/// Das ganze Video wäre unlesbar.
+const MIN_FREE: u64 = 300 * 1024 * 1024;
+
+/// Nur Selbsttests: so viel ist angeblich frei (0 = echter Wert).
+#[cfg(feature = "dev")]
+pub static TEST_FREE_SPACE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn low_on_space(folder: &Path) -> bool {
+    #[cfg(feature = "dev")]
+    match TEST_FREE_SPACE.load(Ordering::SeqCst) {
+        0 => {}
+        free => return free < MIN_FREE,
+    }
+    knips_platform::system::free_space(folder).is_some_and(|free| free < MIN_FREE)
+}
+
+// ------------------------------------------------------------------ Zustand
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -96,13 +159,14 @@ struct Inner {
     monitor: Option<Monitor>,
     /// Pixel pro Punkt des Videos.
     scale: f64,
+    /// Abbruch dieser Aufnahme — zugleich ihre Kennung (`is_current`).
     cancel: Arc<AtomicBool>,
-    global: IRect,
-    full: bool,
     /// Zieldatei der laufenden Aufnahme.
-    path: Option<std::path::PathBuf>,
+    path: Option<PathBuf>,
     /// Wer sie gestartet hat (per Link: nicht von selbst in die Zwischenablage).
     source: CaptureSource,
+    /// Warum sie von selbst endete.
+    ended: Option<String>,
 }
 
 impl Default for Inner {
@@ -115,12 +179,21 @@ impl Default for Inner {
             monitor: None,
             scale: 1.0,
             cancel: Arc::new(AtomicBool::new(false)),
-            global: IRect::default(),
-            full: false,
             path: None,
             source: CaptureSource::User,
+            ended: None,
         }
     }
+}
+
+/// Was `stop` zum Speichern braucht.
+struct Ending {
+    recorder: Option<Recorder>,
+    monitor: Option<Monitor>,
+    scale: f64,
+    path: PathBuf,
+    source: CaptureSource,
+    reason: Option<String>,
 }
 
 #[derive(Default)]
@@ -144,6 +217,11 @@ impl Recording {
         self.phase() == Phase::Recording
     }
 
+    /// Gehört `cancel` noch zur laufenden Aufnahme? Nach dem Abbrechen kann schon die nächste laufen.
+    fn is_current(&self, cancel: &Arc<AtomicBool>) -> bool {
+        Arc::ptr_eq(&self.inner.lock().cancel, cancel) && !cancel.load(Ordering::SeqCst)
+    }
+
     pub fn state(&self) -> RecordingState {
         let inner = self.inner.lock();
         let (phase, countdown) = match inner.phase {
@@ -162,58 +240,70 @@ impl Recording {
         knips().emit("recording-state", state);
     }
 
-    fn set_phase(&self, phase: Phase) {
-        self.inner.lock().phase = phase;
-        self.publish();
-    }
-
     /// `rect`: monitor-lokal, physische Pixel.
     pub fn begin(&self, monitor: Monitor, rect: IRect, source: CaptureSource) {
+        let k = knips();
         let s = monitor.scale;
-        if self.is_busy() || (rect.width as f64) < 16.0 * s || (rect.height as f64) < 16.0 * s {
+        let points = (rect.width as f64 / s, rect.height as f64 / s);
+        if points.0 < 16.0 || points.1 < 16.0 {
+            k.hud.show("Bereich zu klein für ein Video", "error");
             return;
         }
-        let k = knips();
-        let settings = k.settings.get();
-        // Videos in Bildschirmgröße (1×): 1 Pixel pro Punkt; sonst volle Auflösung. Höchstens 4096 px.
-        let mut px_per_point = if settings.recording_at_screen_size { 1.0 } else { s };
-        let longest = rect.width.max(rect.height) as f64 / s * px_per_point;
-        if longest > 4096.0 {
-            px_per_point *= 4096.0 / longest;
+        let folder = paths::temp_dir();
+        if low_on_space(&folder) {
+            k.alert(
+                "Zu wenig Speicherplatz",
+                &format!("Auf dem Laufwerk mit {} ist fast kein Platz mehr. Gib etwas Speicher frei, bevor du ein Video aufnimmst.", folder.display()),
+            );
+            return;
         }
-        let even = |v: f64| ((v / 2.0).floor() * 2.0).max(2.0) as u32;
-        let width = even(rect.width as f64 / s * px_per_point);
-        let height = even(rect.height as f64 / s * px_per_point);
+        let settings = k.settings.get();
+        // Videos in Bildschirmgröße (1×): 1 Pixel pro Punkt; sonst volle Auflösung.
+        let hevc = settings.recording_hevc && knips_platform::media::hevc_available();
+        let size = knips_core::videosize::fit(points, if settings.recording_at_screen_size { 1.0 } else { s }, hevc);
         let global = wm::global(&monitor, rect);
         let full = rect.width == monitor.rect.width && rect.height == monitor.rect.height;
         let cancel = Arc::new(AtomicBool::new(false));
+        let path = folder.join(format!("{FILE_PREFIX}{}.mp4", uuid::Uuid::new_v4()));
+        {
+            // Prüfen und Belegen in einem Schritt: Zwei Auslöser kurz nacheinander starteten sonst zwei Aufnahmen.
+            let mut inner = self.inner.lock();
+            if inner.phase != Phase::Idle {
+                return;
+            }
+            *inner = Inner {
+                phase: Phase::Countdown(3),
+                monitor: Some(monitor.clone()),
+                scale: size.px_per_point,
+                cancel: cancel.clone(),
+                path: Some(path.clone()),
+                source,
+                ..Inner::default()
+            };
+        }
         // Karten und Menü weg, eigene Fenster aus dem Video (bis `teardown`).
         wm::set_capture_session(wm::Session::Recording, true);
-        {
-            let mut inner = self.inner.lock();
-            inner.monitor = Some(monitor.clone());
-            inner.scale = px_per_point;
-            inner.cancel = cancel.clone();
-            inner.global = global;
-            inner.full = full;
-            inner.source = source;
-            if !full {
-                inner.frame = FrameWindow::show(global, FrameColor::Recording).ok();
-            }
-            inner.phase = Phase::Countdown(3);
+        if !self.is_current(&cancel) {
+            wm::set_capture_session(wm::Session::Recording, false);
+            return;
         }
-        let path = paths::temp_dir().join(format!("aufnahme-{}.mp4", uuid::Uuid::new_v4()));
-        self.inner.lock().path = Some(path.clone());
+        if !full {
+            let frame = FrameWindow::show(global, FrameColor::Recording).ok();
+            let mut inner = self.inner.lock();
+            if Arc::ptr_eq(&inner.cancel, &cancel) && inner.phase != Phase::Idle {
+                inner.frame = frame;
+            }
+        }
         let options = RecordOptions {
             monitor: monitor.clone(),
             rect,
-            width,
-            height,
+            width: size.width,
+            height: size.height,
             fps: settings.recording_fps,
             show_cursor: settings.recording_show_cursor,
             show_clicks: settings.recording_show_clicks,
             microphone: settings.recording_microphone,
-            hevc: settings.recording_hevc,
+            hevc,
             path,
         };
         std::thread::spawn(move || {
@@ -221,88 +311,152 @@ impl Recording {
             if settings.recording_countdown {
                 rec.show_countdown(&monitor, global);
                 for n in (1..=3).rev() {
-                    rec.set_phase(Phase::Countdown(n));
-                    std::thread::sleep(Duration::from_secs(1));
-                    if cancel.load(Ordering::SeqCst) {
-                        return;
+                    if !rec.count_down(&cancel, n) {
+                        break;
                     }
+                    std::thread::sleep(Duration::from_secs(1));
                 }
-                rec.hide_window(COUNTDOWN);
+                // Abgebrochen und schon wieder neu gestartet: Der Countdown gehört dann der neuen Aufnahme.
+                if rec.is_current(&cancel) || !rec.is_busy() {
+                    rec.hide_window(COUNTDOWN);
+                }
             }
-            if cancel.load(Ordering::SeqCst) {
+            if !rec.is_current(&cancel) {
                 return;
             }
-            let on_error: Box<dyn Fn(String) + Send + Sync> = Box::new(|message| {
-                log::error!("Aufnahme-Stream beendet: {message}");
-                let rec = &knips().recording;
-                if rec.is_recording() {
-                    rec.stop(true);
-                }
-            });
+            // Ein Fehler kann kommen, bevor die Aufnahme als laufend gilt: merken und danach auswerten.
+            let early: Arc<Mutex<Option<String>>> = Arc::default();
+            let on_error: Box<dyn Fn(String) + Send + Sync> = {
+                let (early, cancel) = (early.clone(), cancel.clone());
+                Box::new(move |message| {
+                    log::error!("Aufnahme-Stream beendet: {message}");
+                    *early.lock() = Some(message.clone());
+                    knips().recording.end(&cancel, message);
+                })
+            };
             // Stürzt der Start ab, nicht im Countdown hängen bleiben (sonst nie wieder eine Aufnahme).
             let _reset = OnDrop(|| {
-                if std::thread::panicking() {
+                if std::thread::panicking() && knips().recording.is_current(&cancel) {
                     knips().recording.teardown();
                 }
             });
             match Recorder::start(options, on_error) {
                 Ok(recorder) => {
                     let mic_problem = !recorder.warnings().is_empty();
-                    {
+                    let late = {
                         let mut inner = rec.inner.lock();
-                        inner.recorder = Some(recorder);
-                        inner.started = Some(Instant::now());
-                        inner.phase = Phase::Recording;
+                        if Arc::ptr_eq(&inner.cancel, &cancel) && !cancel.load(Ordering::SeqCst) {
+                            inner.recorder = Some(recorder);
+                            inner.started = Some(Instant::now());
+                            inner.phase = Phase::Recording;
+                            None
+                        } else {
+                            Some(recorder)
+                        }
+                    };
+                    // „Stopp“ kam, während der Rekorder startete: Das galt noch dem Countdown, also nichts behalten.
+                    if let Some(recorder) = late {
+                        recorder.cancel();
+                        return;
                     }
                     rec.publish();
                     rec.show_controls(&monitor, global, full);
-                    rec.tick();
+                    rec.tick(&cancel);
                     crate::telemetry::count("recording_start");
+                    if let Some(message) = early.lock().take() {
+                        rec.end(&cancel, message);
+                        return;
+                    }
                     // Einblendung ist aus Aufnahmen ausgeschlossen; Einzelheiten nach dem Speichern.
                     if mic_problem {
                         knips().hud.show("Mikrofon nicht verfügbar – Video ohne Ton", "error");
                     }
                 }
-                Err(err) => {
+                Err(err) if rec.is_current(&cancel) => {
                     rec.teardown();
                     knips().alert("Aufnahme konnte nicht starten", &format!("{err:#}"));
+                }
+                Err(err) => log::warn!("Abgebrochene Aufnahme startete nicht: {err:#}"),
+            }
+        });
+    }
+
+    /// Nächste Zahl des Countdowns. `false`: abgebrochen.
+    fn count_down(&self, cancel: &Arc<AtomicBool>, n: u32) -> bool {
+        {
+            let mut inner = self.inner.lock();
+            if !Arc::ptr_eq(&inner.cancel, cancel) || cancel.load(Ordering::SeqCst) {
+                return false;
+            }
+            inner.phase = Phase::Countdown(n);
+        }
+        self.publish();
+        true
+    }
+
+    /// Zeit in der Leiste und im Tray fortschreiben, alle 2 s nach dem Speicherplatz sehen.
+    fn tick(&self, cancel: &Arc<AtomicBool>) {
+        let cancel = cancel.clone();
+        std::thread::spawn(move || {
+            for n in 1u32.. {
+                std::thread::sleep(Duration::from_millis(250));
+                let rec = &knips().recording;
+                if !rec.is_recording() || !rec.is_current(&cancel) {
+                    break;
+                }
+                rec.publish();
+                if n % 8 == 0 && low_on_space(&paths::temp_dir()) {
+                    rec.end(&cancel, "Auf dem Laufwerk ist fast kein Platz mehr.".into());
+                    break;
                 }
             }
         });
     }
 
-    /// Zeit in der Leiste und im Tray fortschreiben.
-    fn tick(&self) {
-        std::thread::spawn(|| loop {
-            std::thread::sleep(Duration::from_millis(250));
-            let rec = &knips().recording;
-            if !rec.is_recording() {
-                break;
+    /// Die Aufnahme endet von selbst: speichern, was da ist, und sagen, warum.
+    fn end(&self, cancel: &Arc<AtomicBool>, reason: String) {
+        {
+            let mut inner = self.inner.lock();
+            if inner.phase != Phase::Recording || !Arc::ptr_eq(&inner.cancel, cancel) {
+                return;
             }
-            rec.publish();
-        });
+            inner.ended.get_or_insert(reason);
+        }
+        self.stop(true);
+    }
+
+    /// Prüfen und Übernehmen in einem Schritt: Stopp-Taste und Fehler zugleich beenden die Aufnahme nur einmal.
+    /// `None`: läuft nicht (mehr) oder war noch im Countdown und ist abgebrochen.
+    fn take(&self) -> Option<Ending> {
+        let mut inner = self.inner.lock();
+        match inner.phase {
+            Phase::Idle | Phase::Finishing => None,
+            Phase::Countdown(_) => {
+                inner.cancel.store(true, Ordering::SeqCst);
+                drop(inner);
+                self.teardown();
+                None
+            }
+            Phase::Recording => {
+                inner.phase = Phase::Finishing;
+                inner.frame = None;
+                Some(Ending {
+                    recorder: inner.recorder.take(),
+                    monitor: inner.monitor.clone(),
+                    scale: inner.scale,
+                    path: inner.path.clone().unwrap_or_default(),
+                    source: inner.source,
+                    reason: inner.ended.take(),
+                })
+            }
+        }
     }
 
     pub fn stop(&self, save: bool) {
-        let phase = self.phase();
-        match phase {
-            Phase::Idle | Phase::Finishing => return,
-            Phase::Countdown(_) => {
-                self.inner.lock().cancel.store(true, Ordering::SeqCst);
-                self.teardown();
-                return;
-            }
-            Phase::Recording => {}
-        }
-        let (recorder, monitor, scale, path, source) = {
-            let mut inner = self.inner.lock();
-            inner.phase = Phase::Finishing;
-            inner.frame = None;
-            (inner.recorder.take(), inner.monitor.clone(), inner.scale, inner.path.clone().unwrap_or_default(), inner.source)
-        };
+        let Some(ending) = self.take() else { return };
         self.hide_window(CONTROLS);
         self.publish();
-        let Some(recorder) = recorder else {
+        let Ending { recorder: Some(recorder), monitor, scale, path, source, reason } = ending else {
             self.teardown();
             return;
         };
@@ -322,31 +476,54 @@ impl Recording {
                 return;
             }
             let warnings = recorder.warnings();
-            let stopped = recorder.stop();
-            let result = match stopped {
-                Ok(_) => k.store.add_video(&path, scale).map_err(|err| rescue(&path, err)),
-                Err(err) => Err(err),
-            };
+            let result = recorder.stop().and_then(|_| k.store.add_video(&path, scale).map_err(|err| rescue(&path, err)));
             rec.teardown();
             match result {
                 Ok(item) => {
                     crate::telemetry::count("recording_saved");
                     let settings = k.settings.get();
                     if settings.copy_to_clipboard && source == CaptureSource::User {
-                        if let Err(err) = clipboard::set_files(&[std::path::PathBuf::from(&item.file_path)]) {
+                        if let Err(err) = clipboard::set_files(&[PathBuf::from(&item.file_path)]) {
                             crate::coordinator::clipboard_busy(&err);
                         }
                     }
                     if settings.show_quick_access {
                         k.cards.show(item, monitor.unwrap_or_else(knips_platform::monitors::at_cursor));
                     }
-                    if !warnings.is_empty() {
+                    if let Some(reason) = reason {
+                        k.alert("Aufnahme vorzeitig beendet", &format!("{reason}\n\nDas Video bis dahin ist gespeichert."));
+                    } else if !warnings.is_empty() {
                         microphone_hint(&warnings);
                     }
                 }
                 Err(err) => k.alert("Aufnahme konnte nicht gespeichert werden", &format!("{err:#}")),
             }
         });
+    }
+
+    /// Windows fährt herunter oder meldet ab: Video abschließen, solange noch Zeit ist (höchstens `limit`). Die Datei
+    /// bleibt im Temp-Ordner, der nächste Start legt sie ab (`rescue_interrupted`). Ohne Fenster-Aufrufe — der
+    /// Haupt-Thread steht hier schon.
+    pub fn finish_for_shutdown(&self, limit: Duration) {
+        let recorder = {
+            let mut inner = self.inner.lock();
+            if inner.phase != Phase::Recording {
+                inner.cancel.store(true, Ordering::SeqCst);
+                return;
+            }
+            inner.phase = Phase::Finishing;
+            inner.recorder.take()
+        };
+        let Some(recorder) = recorder else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(recorder.stop().map_err(|err| format!("{err:#}")));
+        });
+        match rx.recv_timeout(limit) {
+            Ok(Ok(seconds)) => log::info!("Aufnahme vor dem Herunterfahren abgeschlossen ({seconds:.1} s)"),
+            Ok(Err(err)) => log::error!("Aufnahme vor dem Herunterfahren nicht abgeschlossen: {err}"),
+            Err(_) => log::error!("Aufnahme vor dem Herunterfahren nicht rechtzeitig abgeschlossen"),
+        }
     }
 
     pub(crate) fn teardown(&self) {
@@ -396,4 +573,3 @@ impl Recording {
         let _ = window.show();
     }
 }
-

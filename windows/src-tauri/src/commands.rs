@@ -83,6 +83,10 @@ pub fn set_settings(window: WebviewWindow, patch: Value) -> Res<Settings> {
     if before.hide_from_screen_sharing != after.hide_from_screen_sharing {
         crate::wm::apply_capture_policy_all(&k.app);
     }
+    if before.save_folder != after.save_folder {
+        // Was bisher nur in Knips liegt, weil der alte Ordner nicht ging, kommt jetzt in den neuen.
+        std::thread::spawn(|| knips().store.place_kept());
+    }
     k.broadcast_bootstrap();
     Ok(after)
 }
@@ -175,7 +179,7 @@ pub async fn item_copy(id: String) -> Res<()> {
     let item = item(&id)?;
     blocking(move || {
         let k = knips();
-        k.store.wait_until_written(item.id);
+        let item = k.store.settled(item.id).unwrap_or(item);
         let path = PathBuf::from(&item.file_path);
         match item.kind {
             CaptureKind::Image => {
@@ -199,7 +203,7 @@ pub async fn item_copy_text(id: String) -> Res<()> {
     let item = item(&id)?;
     count("copy_text");
     blocking(move || {
-        knips().store.wait_until_written(item.id);
+        let item = knips().store.settled(item.id).unwrap_or(item);
         let image = imageops::load(std::path::Path::new(&item.file_path))?;
         crate::coordinator::copy_text_of(&image, CaptureSource::User);
         Ok(())
@@ -212,7 +216,7 @@ pub async fn item_pin(id: String) -> Res<()> {
     let item = item(&id)?;
     blocking(move || {
         let k = knips();
-        k.store.wait_until_written(item.id);
+        let item = k.store.settled(item.id).unwrap_or(item);
         let image = imageops::load(std::path::Path::new(&item.file_path))?;
         k.pins.pin(Arc::new(image), item.display_scale())?;
         count("pin");
@@ -224,7 +228,11 @@ pub async fn item_pin(id: String) -> Res<()> {
 #[tauri::command]
 pub async fn item_reveal(id: String) -> Res<()> {
     let item = item(&id)?;
-    blocking(move || knips_platform::shell::reveal(std::path::Path::new(&item.file_path))).await
+    blocking(move || {
+        let item = knips().store.settled(item.id).unwrap_or(item);
+        knips_platform::shell::reveal(std::path::Path::new(&item.file_path))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -313,7 +321,7 @@ pub fn item_start_drag(window: WebviewWindow, id: String) -> Res<()> {
     count("drag_out");
     std::thread::spawn(move || {
         let k = knips();
-        k.store.wait_until_written(item.id);
+        let item = k.store.settled(item.id).unwrap_or(item);
         let file = PathBuf::from(&item.file_path);
         let thumb = k.store.thumbnail_path(item.id);
         let _ = app.run_on_main_thread(move || {
@@ -422,10 +430,17 @@ pub fn open_url(url: String) -> Res<()> {
     knips_platform::shell::open_url(&url).map_err(err)
 }
 
-/// Menü → „Beenden“. Liegt ein geladenes Update bereit, installiert Knips es dabei (`update::quit`).
+/// Menü → „Beenden“: erst speichern, was offen ist, dann gehen (`quit.rs`).
 #[tauri::command]
 pub fn quit_app(app: AppHandle) {
-    crate::update::quit(&app);
+    crate::quit::request(&app);
+}
+
+/// Ein Editor bleibt offen (Rückfrage abgebrochen, Speichern oder Zensur gescheitert). Wollte sich Knips gerade beenden,
+/// läuft es weiter.
+#[tauri::command]
+pub fn quit_cancel() {
+    knips().quit.cancel();
 }
 
 #[tauri::command]

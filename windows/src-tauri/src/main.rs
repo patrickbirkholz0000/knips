@@ -14,6 +14,7 @@ mod menu;
 mod paths;
 mod pins;
 mod promise;
+mod quit;
 mod recording;
 mod scroll;
 #[cfg(feature = "dev")]
@@ -26,6 +27,8 @@ mod selftest_capture;
 mod selftest_hotkeys;
 #[cfg(feature = "dev")]
 mod selftest_media;
+#[cfg(feature = "dev")]
+mod selftest_safety;
 #[cfg(feature = "dev")]
 mod selftest_update;
 mod settings;
@@ -123,6 +126,7 @@ fn run(args: Vec<String>) {
             commands::open_history,
             commands::open_url,
             commands::quit_app,
+            commands::quit_cancel,
             commands::menu_resize,
             commands::menu_close,
             commands::choose_save_folder,
@@ -172,8 +176,8 @@ fn run(args: Vec<String>) {
         // Menüleisten-App: ohne offene Fenster weiterlaufen; nur „Beenden“ beendet.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
         RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => app::on_window_destroyed(&label),
-        // Ein kopiertes Bild liefert Knips erst beim Einfügen. Nach dem Ende gäbe es niemanden mehr, der das tut.
-        RunEvent::Exit => knips_platform::clipboard::flush(),
+        // „Beenden“, aber auch Abmelden und Herunterfahren (tao meldet `WM_ENDSESSION` so).
+        RunEvent::Exit => quit::last_moment(),
         _ => {}
     });
 }

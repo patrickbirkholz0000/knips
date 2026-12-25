@@ -2,7 +2,7 @@
 //! des Scrollens alle 0,15 s aufnehmen → „Fertig“ setzt zusammen. Bei `stitch::MAX_HEIGHT` Pixeln
 //! endet die Aufnahme von selbst (mit Hinweis).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,6 +42,24 @@ struct Inner {
     stop: Option<Arc<AtomicBool>>,
 }
 
+/// Threads, die noch aufnehmen oder zusammensetzen.
+static WORKING: AtomicUsize = AtomicUsize::new(0);
+
+struct Working;
+
+impl Working {
+    fn start() -> Self {
+        WORKING.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        WORKING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[derive(Default)]
 pub struct Scroll {
     inner: Arc<Mutex<Inner>>,
@@ -50,6 +68,11 @@ pub struct Scroll {
 impl Scroll {
     pub fn is_active(&self) -> bool {
         self.inner.lock().session.is_active()
+    }
+
+    /// Wie `is_active`, auch noch nach „Fertig“: bis das Bild zusammengesetzt und an die Ablage übergeben ist.
+    pub fn is_busy(&self) -> bool {
+        self.is_active() || WORKING.load(Ordering::SeqCst) > 0
     }
 
     pub fn state(&self) -> ScrollState {
@@ -83,7 +106,9 @@ impl Scroll {
         self.show_controls(&monitor, global);
         self.publish();
         let shared = self.inner.clone();
+        let working = Working::start();
         std::thread::spawn(move || {
+            let _working = working;
             let mut capturer = match RegionCapturer::new(&monitor, rect) {
                 Ok(c) => c,
                 Err(err) => {
@@ -177,7 +202,9 @@ impl Scroll {
 /// Zusammensetzen und als Aufnahme ablegen (eigener Thread: ein langes Bild braucht einen Moment).
 fn save(stitcher: ScrollStitcher, (monitor, source): (Monitor, CaptureSource)) {
     crate::telemetry::count("capture_scroll");
+    let working = Working::start();
     std::thread::spawn(move || {
+        let _working = working;
         let image = stitcher.into_image();
         let k = knips();
         k.shutter();

@@ -48,9 +48,8 @@ impl Editors {
 
     pub fn open(&self, id: Id) -> Result<EditorSession> {
         let k = knips();
-        let item = k.store.item(id).ok_or_else(|| anyhow!("Aufnahme nicht gefunden"))?;
         // Original muss auf der Platte liegen, bevor die Seite es lädt.
-        k.store.wait_until_written(id);
+        let item = k.store.settled(id).ok_or_else(|| anyhow!("Aufnahme nicht gefunden"))?;
         let original = k.store.original_path(&item);
         let original_path = if original.exists() { original } else { PathBuf::from(&item.file_path) };
         if !original_path.exists() {
@@ -157,7 +156,8 @@ impl Editors {
         if let Err(err) = copied {
             return Err(anyhow!("Nicht kopiert: {err:#}"));
         }
-        Ok(updated)
+        // Nach dem Schreiben noch einmal nachsehen: Die Datei kann ausgewichen sein, die Maße können sich geändert haben.
+        Ok(k.store.item(id).unwrap_or(updated))
     }
 
     pub fn close(&self, id: Id) {

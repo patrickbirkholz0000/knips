@@ -37,7 +37,7 @@ use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDe
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::pure::{self, AudioClock, FrameGate, Gate, HoldSequencer};
+use super::pure::{self, AudioClock, FrameGate, Gate, HoldSequencer, Overload};
 use super::util::*;
 use super::writer::{Mp4Writer, VideoSpec};
 use super::RecordOptions;
@@ -209,6 +209,8 @@ struct Session {
     first_ts: Option<i64>,
     video_first: Arc<AtomicI64>,
     gate: FrameGate,
+    overload: Overload,
+    max_backlog: u64,
     seq: HoldSequencer,
     pending: Option<(Direct3D11CaptureFrame, i64)>,
     clean: Vec<u8>,
@@ -223,6 +225,8 @@ struct Session {
     pcm: Option<SendCom<IMFMediaType>>,
     writer: WriterSlot,
     written: u32,
+    /// Bis hierhin ist das Video geschrieben.
+    written_until: i64,
     failed: Option<String>,
     mic: Option<MicHandle>,
     hook: Option<HookHandle>,
@@ -354,6 +358,8 @@ impl Session {
             first_ts: None,
             video_first: video_first.clone(),
             gate: FrameGate::new(fps),
+            overload: Overload::default(),
+            max_backlog: pure::max_backlog(dw, dh),
             seq: HoldSequencer::default(),
             pending: None,
             clean: vec![0; dw * dh * 4],
@@ -367,6 +373,7 @@ impl Session {
             pcm: pcm_for_retry,
             writer: writer.clone(),
             written: 0,
+            written_until: 0,
             failed: None,
             mic: None,
             hook: None,
@@ -403,6 +410,12 @@ impl Session {
             self.failed = Some(msg.clone());
             (self.on_error)(msg);
         }
+    }
+
+    /// Kommt der Encoder gerade nicht nach? Dann das Bild zur Zeit `t` zurückstellen.
+    fn overloaded(&mut self, t: i64) -> bool {
+        let backlog = self.writer.lock().as_ref().map_or(0, |w| w.backlog());
+        self.overload.check(backlog, self.max_backlog, t)
     }
 
     fn now_rel(&self) -> Option<i64> {
@@ -496,6 +509,9 @@ impl Session {
                 ts
             }
         };
+        if self.overloaded(ts - first) {
+            return Ok(Some(ts - first + self.gate.interval()));
+        }
         match self.gate.check(ts - first) {
             Gate::Emit(pts) => {
                 if let Some((old, _)) = self.pending.take() {
@@ -513,8 +529,12 @@ impl Session {
         if self.failed.is_some() {
             return;
         }
-        if let Some((frame, _)) = self.pending.take() {
-            let pts = self.gate.emit_deferred();
+        if let Some((frame, due)) = self.pending.take() {
+            if self.overloaded(due) {
+                self.pending = Some((frame, due + self.gate.interval()));
+                return;
+            }
+            let pts = self.gate.emit_at(due);
             let r = self.render(&frame);
             let _ = frame.Close();
             match r {
@@ -523,6 +543,10 @@ impl Session {
             }
         } else if let Some(now) = self.now_rel() {
             // Klick-Animation auf stehendem Bild: letztes Bild mit Ring (oder ohne, wenn vorbei) neu ausgeben.
+            if self.overloaded(now) {
+                std::thread::sleep(Duration::from_millis(5));
+                return;
+            }
             let pts = self.gate.emit_at(now);
             self.encode_clean(pts);
         }
@@ -649,7 +673,10 @@ impl Session {
             other => other,
         };
         match r {
-            Some(Ok(())) => self.written += 1,
+            Some(Ok(())) => {
+                self.written += 1;
+                self.written_until = pts + dur;
+            }
             Some(Err(e)) => self.fail(format!("Video konnte nicht geschrieben werden: {e:#}")),
             None => {}
         }
@@ -712,8 +739,8 @@ impl Session {
                 _ => {}
             }
         }
-        if let Some((frame, _)) = self.pending.take() {
-            let pts = self.gate.emit_deferred();
+        if let Some((frame, due)) = self.pending.take() {
+            let pts = self.gate.emit_at(due.min(stop_abs - self.first_ts.unwrap_or(stop_abs)));
             let r = self.render(&frame);
             let _ = frame.Close();
             if r.is_ok() {
@@ -725,20 +752,22 @@ impl Session {
             self.discard();
             return Err(NO_FRAMES.to_string());
         };
-        if let Some(m) = self.failed.clone() {
-            self.discard();
-            return Err(m);
+        // Unterwegs gescheitert (Encoder, Grafiktreiber neu gestartet): Was bis dahin geschrieben ist, bleibt.
+        if self.failed.is_none() {
+            let interval = self.gate.interval();
+            let last = self.seq.held().unwrap_or(0);
+            // Das letzte Bild bleibt bis zum Stopp stehen (bei stehendem Bildschirm kommen keine neuen).
+            let end = pure::end_time(stop_abs - first, last, interval);
+            if let Some((p, d)) = self.seq.finish(end, interval) {
+                self.write_held(p, d);
+            }
         }
-        let interval = self.gate.interval();
-        let last = self.seq.held().unwrap_or(0);
-        // Das letzte Bild bleibt bis zum Stopp stehen (bei stehendem Bildschirm kommen keine neuen).
-        let end = pure::end_time(stop_abs - first, last, interval);
-        if let Some((p, d)) = self.seq.finish(end, interval) {
-            self.write_held(p, d);
-        }
-        if let Some(m) = self.failed.clone() {
+        if self.written == 0 {
             self.discard();
-            return Err(m);
+            return Err(self.failed.clone().unwrap_or_else(|| NO_FRAMES.to_string()));
+        }
+        if self.overload.deferred > 0 {
+            log::warn!("Encoder zu langsam: {} Bilder zurückgestellt", self.overload.deferred);
         }
         let writer = self.writer.lock().take();
         let res = match writer {
@@ -746,11 +775,18 @@ impl Session {
             None => Err("Video konnte nicht geschrieben werden: Schreiber fehlt".to_string()),
         };
         match res {
-            Ok(()) => Ok(pure::ticks_to_secs(end)),
-            Err(m) => {
-                let _ = std::fs::remove_file(&self.opts.path);
-                Err(m)
-            }
+            Ok(()) => Ok(pure::ticks_to_secs(self.written_until)),
+            // Manchmal ist die Datei trotzdem lesbar — dann zählt sie.
+            Err(m) => match super::probe(&self.opts.path) {
+                Ok(info) if info.duration > 0.5 => {
+                    log::warn!("{m} — bis {:.1} s lesbar", info.duration);
+                    Ok(info.duration)
+                }
+                _ => {
+                    let _ = std::fs::remove_file(&self.opts.path);
+                    Err(self.failed.clone().unwrap_or(m))
+                }
+            },
         }
     }
 

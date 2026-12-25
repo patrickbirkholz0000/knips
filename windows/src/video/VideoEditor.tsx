@@ -94,8 +94,15 @@ function Editor({ model, boot }: { model: VideoModel; boot: NonNullable<ReturnTy
       saving.current = false;
       // Währenddessen weiter bearbeitet? Dann fragt das Schließen nach.
       if (ok && closeAfterSave.current) requestClose();
+      if (!ok) void api.quitCancel();
       closeAfterSave.current = false;
     });
+  };
+
+  /** Rückfrage weg, das Fenster bleibt — und mit ihm Knips, falls es sich gerade beenden wollte. */
+  const keepOpen = () => {
+    setAskClose(false);
+    void api.quitCancel();
   };
 
   // Titel und Schließen mit Rückfrage bei ungespeicherten Änderungen
@@ -119,6 +126,7 @@ function Editor({ model, boot }: { model: VideoModel; boot: NonNullable<ReturnTy
         void model.waitUntilIdle().then((ok) => {
           model.set({ busyNote: null });
           if (ok) requestClose();
+          else void api.quitCancel();
         });
         return;
       }
@@ -134,7 +142,7 @@ function Editor({ model, boot }: { model: VideoModel; boot: NonNullable<ReturnTy
     const onKey = (e: KeyboardEvent) => {
       // Rückfrage offen: Esc bricht ab, ⏎ und Leertaste gehören den Knöpfen darin.
       if (askClose) {
-        if (e.key === "Escape") setAskClose(false);
+        if (e.key === "Escape") keepOpen();
         return;
       }
       const mod = e.ctrlKey || e.metaKey;
@@ -316,7 +324,7 @@ function Editor({ model, boot }: { model: VideoModel; boot: NonNullable<ReturnTy
             <div className="vid-modal-actions">
               <button className="kc-btn kc-btn--quiet" onClick={discardAndClose}>Verwerfen</button>
               <div className="vid-spacer" />
-              <button className="kc-btn kc-btn--secondary" onClick={() => setAskClose(false)}>Abbrechen</button>
+              <button className="kc-btn kc-btn--secondary" onClick={keepOpen}>Abbrechen</button>
               <button className="kc-btn kc-btn--primary" autoFocus onClick={() => { setAskClose(false); save(true); }}>Speichern</button>
             </div>
           </div>

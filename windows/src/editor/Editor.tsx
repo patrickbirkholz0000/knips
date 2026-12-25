@@ -133,6 +133,7 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
         // Rust zeigt den Grund in einem Dialog; die Datei im Ablageordner hat noch den alten Stand.
         model.dirty = was;
         model.showToast("Nicht gespeichert – Datei im Ablageordner unverändert", true);
+        void api.quitCancel();
         throw e;
       }
     },
@@ -215,6 +216,7 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
         if (waiting.current.length === 0) model.setBusyNote(null);
         // Auto-Zensur gescheitert: Das Bild ist noch unzensiert. Wer es so will, drückt noch einmal.
         if (censored) runRef.current[action]();
+        else if (action === "close") void api.quitCancel();
       });
     },
     [model],
@@ -253,8 +255,9 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
           if (closing.current) return;
           closing.current = true;
           await saving.current;
-          if (model.dirty) closing.current = false; // gescheitert oder weiter bearbeitet: offen bleiben
-          else await win.destroy();
+          if (!model.dirty) return win.destroy();
+          closing.current = false; // gescheitert oder weiter bearbeitet: offen bleiben
+          void api.quitCancel();
           return;
         }
         if (closing.current) return;

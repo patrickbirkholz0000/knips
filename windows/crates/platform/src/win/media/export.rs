@@ -134,6 +134,7 @@ fn export_mp4_inner(
     let mut pending_audio: Option<AudioBlock> = None;
     let mut audio_done = audio.is_none();
     let mut nv12 = Vec::new();
+    let max_backlog = pure::max_backlog(ew as usize, eh as usize);
 
     for i in 0..count {
         if cancel.load(Ordering::Relaxed) {
@@ -148,6 +149,7 @@ fn export_mp4_inner(
         }
         to_nv12(&frame, ew, eh, &mut nv12);
         let dur = pure::cfr_pts(i + 1, fps) - pts;
+        writer.wait_for_room(max_backlog, cancel);
         writer.write_video(&nv12, pts, dur)?;
 
         // Ton bis eine Sekunde über das aktuelle Bild hinaus schreiben (Verschachtelung).

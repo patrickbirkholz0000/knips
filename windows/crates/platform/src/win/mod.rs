@@ -8,6 +8,7 @@ pub mod overlay;
 pub mod ocr;
 pub mod clipboard;
 pub mod hotkeys;
+pub mod session;
 pub mod shell;
 pub mod sound;
 #[cfg(feature = "dev")]

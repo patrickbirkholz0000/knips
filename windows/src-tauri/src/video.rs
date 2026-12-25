@@ -201,44 +201,33 @@ impl VideoJobs {
         Ok(saved)
     }
 
-    /// GIF neben der Datei im Ablageordner; erscheint als Karte.
+    /// GIF in den Ablageordner, unter dem Namen des Videos; erscheint als Karte.
     pub fn export_gif(&self, id: Id, document: VideoDocument) -> Result<CaptureItem> {
         let k = knips();
         let item = item_of(id)?;
         let source = source_of(&item);
         let info = media::probe(&source)?;
         let settings = k.settings.get();
-        let target = unique_gif_path(Path::new(&item.file_path));
+        let start = document.trim_start.unwrap_or(0.0);
+        let end = document.trim_end.unwrap_or(info.duration);
         let job = self.begin(id);
-        let result = media::export_gif(
+        // Erst im Temp-Ordner fertigstellen: Bricht es ab, liegt nie ein halbes GIF in der Ablage.
+        let tmp = paths::temp_dir().join(format!("export-{}.gif", uuid::Uuid::new_v4()));
+        let gif = media::export_gif(
             &source,
-            &target,
+            &tmp,
             &document,
             item.scale.max(1.0),
             settings.gif_fps,
             settings.gif_width.min(info.width),
             &mut Self::progress(id),
             &job.cancel,
-        );
-        let size = result.inspect_err(|_| {
-            let _ = std::fs::remove_file(&target);
-        })?;
-        let start = document.trim_start.unwrap_or(0.0);
-        let end = document.trim_end.unwrap_or(info.duration);
-        let gif = k.store.add_gif(&target, size, (end - start).max(0.0));
+        )
+        .and_then(|size| k.store.add_gif(&tmp, &item.title(), size, (end - start).max(0.0)));
+        let _ = std::fs::remove_file(&tmp);
+        let gif = gif?;
         crate::telemetry::count("export_gif");
         k.cards.show(gif.clone(), knips_platform::monitors::at_cursor());
         Ok(gif)
     }
-}
-
-fn unique_gif_path(file: &Path) -> PathBuf {
-    let base = file.with_extension("");
-    let mut path = base.with_extension("gif");
-    let mut n = 2;
-    while path.exists() {
-        path = PathBuf::from(format!("{} ({n}).gif", base.to_string_lossy()));
-        n += 1;
-    }
-    path
 }

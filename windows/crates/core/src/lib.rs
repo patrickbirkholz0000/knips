@@ -6,6 +6,7 @@ pub mod format;
 pub mod geometry;
 pub mod gifenc;
 pub mod imageops;
+pub mod lenient;
 pub mod links;
 pub mod model;
 pub mod ocrtiles;
@@ -19,6 +20,7 @@ pub mod textlayout;
 pub mod tracker;
 pub mod update;
 pub mod videodetect;
+pub mod videosize;
 
 pub use image::RgbaImage;
 

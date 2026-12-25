@@ -802,8 +802,39 @@ pub mod testinput {
     }
 }
 
+pub mod session {
+    //! Abmelden, Neustart und Herunterfahren.
+
+    /// Ruft `on_end` auf, wenn Windows die Sitzung beenden will (eigener Thread). Die Funktion speichert, was offen ist,
+    /// und darf dafür höchstens etwa 4 s brauchen. `Some(Grund)` hält das Herunterfahren auf.
+    pub fn watch_end(on_end: impl Fn() -> Option<String> + Send + 'static) {
+        let _ = on_end;
+    }
+
+    /// Selbsttest: dieselbe Frage stellen wie Windows und die Antwort lesen.
+    pub mod test {
+        use anyhow::{bail, Result};
+
+        /// „Darf die Sitzung enden?“ — Antwort und Dauer.
+        pub fn query() -> Result<(bool, std::time::Duration)> {
+            bail!("nur unter Windows")
+        }
+
+        /// Grund, den Windows gerade anzeigen würde.
+        pub fn reason() -> Option<String> {
+            None
+        }
+    }
+}
+
 pub mod system {
-    //! Angaben für die Nutzungsstatistik.
+    //! Angaben für die Nutzungsstatistik, wer Knips gestartet hat, freier Speicherplatz.
+
+    /// Freier Speicherplatz (für diesen Benutzer) auf dem Laufwerk von `folder`, in Bytes.
+    pub fn free_space(folder: &std::path::Path) -> Option<u64> {
+        let _ = folder;
+        None
+    }
 
     /// Windows-Version wie „10.0.26100“ (Haupt.Neben.Build).
     pub fn os_version() -> String {

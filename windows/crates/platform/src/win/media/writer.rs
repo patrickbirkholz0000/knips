@@ -2,6 +2,8 @@
 //! Eingang ist NV12 im Arbeitsspeicher, Zeiten in 100 ns.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use windows::core::GUID;
@@ -137,6 +139,31 @@ impl Mp4Writer {
         let s = make_sample(nv12, pts, dur)?;
         // SAFETY: gültiger Strom-Index und Probe.
         unsafe { self.sw.WriteSample(self.video, &s) }.ctx("Bild schreiben")
+    }
+
+    /// Bilder, die der Encoder noch vor sich hat. Der Schreiber bremst nicht (siehe `create`): Kommt der Encoder nicht
+    /// nach, stapeln sie sich sonst im Speicher.
+    pub fn backlog(&self) -> u64 {
+        let mut s = MF_SINK_WRITER_STATISTICS { cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32, ..Default::default() };
+        // SAFETY: gültiger Strom-Index, Ausgabestruktur mit gesetzter Größe.
+        match unsafe { self.sw.GetStatistics(self.video, &mut s) } {
+            Ok(()) => s.qwNumSamplesReceived.saturating_sub(s.qwNumSamplesEncoded.max(s.qwNumSamplesProcessed)),
+            Err(_) => 0,
+        }
+    }
+
+    /// Wartet, bis höchstens `limit` Bilder auf den Encoder warten. Tut sich fünf Sekunden lang nichts, geht es weiter.
+    pub fn wait_for_room(&self, limit: u64, cancel: &AtomicBool) {
+        let mut waiting = self.backlog();
+        let mut changed = Instant::now();
+        while waiting > limit && changed.elapsed() < Duration::from_secs(5) && !cancel.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(2));
+            let now = self.backlog();
+            if now != waiting {
+                waiting = now;
+                changed = Instant::now();
+            }
+        }
     }
 
     /// Tonprobe (PCM, Zeit bereits auf Videozeit abgebildet).

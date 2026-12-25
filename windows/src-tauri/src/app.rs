@@ -14,6 +14,7 @@ use crate::editor::Editors;
 use crate::hud::Hud;
 use crate::links::Links;
 use crate::pins::Pins;
+use crate::quit::Quit;
 use crate::recording::Recording;
 use crate::scroll::Scroll;
 use crate::settings::SettingsStore;
@@ -40,6 +41,8 @@ pub struct Knips {
     pub updates: Arc<Updates>,
     /// knips://-Befehle mit Rückfrage vor sofortigen Aufnahmen.
     pub links: Links,
+    /// Läuft gerade das Beenden?
+    pub quit: Quit,
     /// Kürzel, die nicht registriert werden konnten.
     pub hotkey_failures: Mutex<Vec<HotkeyAction>>,
     /// Einzeln für das Asset-Protokoll freigegebene Dateien im Ablageordner.
@@ -50,6 +53,10 @@ pub struct Knips {
 }
 
 static KNIPS: OnceLock<Arc<Knips>> = OnceLock::new();
+
+/// Nur Selbsttests: Meldungen sammeln statt zeigen (`None` = zeigen).
+#[cfg(feature = "dev")]
+pub static TEST_ALERTS: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 pub fn knips() -> &'static Arc<Knips> {
     KNIPS.get().expect("Knips nicht gestartet")
@@ -169,9 +176,16 @@ impl Knips {
         }
     }
 
-    /// Fehlermeldung als Dialog (wie `Alerts.error`).
+    /// Fehlermeldung als Dialog (wie `Alerts.error`). Beendet sich Knips gerade, bleibt es dafür offen — die Meldung
+    /// verschwände sonst mit dem Programm.
     pub fn alert(&self, title: &str, message: &str) {
         log::error!("{title}: {message}");
+        self.quit.cancel();
+        #[cfg(feature = "dev")]
+        if let Some(shown) = TEST_ALERTS.lock().as_mut() {
+            shown.push(format!("{title}: {message}"));
+            return;
+        }
         use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
         self.app.dialog().message(message).title(title).kind(MessageDialogKind::Warning).show(|_| {});
     }
@@ -202,10 +216,12 @@ pub fn setup(app: &AppHandle) -> anyhow::Result<()> {
         knips_platform::clipboard::set_disabled(true);
     }
     // Vor dem Laden: Daten älterer Versionen aus dem Installationsordner holen, Zwischendateien
-    // (unzensierte Video-Einzelbilder, Reste abgestürzter Aufnahmen/Exporte, Pins) entfernen —
-    // es läuft noch nichts, das sie braucht (zweite Instanzen beendet das Single-Instance-Plugin vorher).
+    // (unzensierte Video-Einzelbilder, Reste abgestürzter Exporte, Pins) entfernen — es läuft noch nichts,
+    // das sie braucht (zweite Instanzen beendet das Single-Instance-Plugin vorher). Unterbrochene Aufnahmen bleiben:
+    // Sie kommen gleich in die Ablage.
     paths::migrate_legacy();
-    let removed = paths::clean_temp(None, &|_| false);
+    let interrupted = crate::recording::interrupted();
+    let removed = paths::clean_temp(None, &|p| interrupted.iter().any(|i| i == p));
     if removed > 0 {
         log::info!("{removed} Zwischendateien entfernt");
     }
@@ -228,6 +244,7 @@ pub fn setup(app: &AppHandle) -> anyhow::Result<()> {
         telemetry: telemetry.clone(),
         updates: updates.clone(),
         links: Links::default(),
+        quit: Quit::default(),
         hotkey_failures: Mutex::new(vec![]),
         asset_files: Mutex::new(Default::default()),
         ocr_available: OnceLock::new(),
@@ -243,6 +260,12 @@ pub fn setup(app: &AppHandle) -> anyhow::Result<()> {
         k.cards.sync(&items);
     });
     store.set_on_error(|title, message| knips().alert(title, &message));
+    store.set_on_notice(|text| knips().hud.show(text, "error"));
+    // Nachholen, was beim letzten Mal nicht zu Ende kam (Absturz, Stromausfall, Herunterfahren, Laufwerk weg).
+    std::thread::spawn(move || {
+        knips().store.recover();
+        crate::recording::rescue_interrupted(interrupted);
+    });
     start_housekeeping();
     state.allow_asset_dirs();
     // Fähigkeiten des Systems im Hintergrund prüfen (WinRT/Media Foundation nie im UI-Thread).
@@ -302,6 +325,7 @@ pub fn setup(app: &AppHandle) -> anyhow::Result<()> {
         hotkeys::offer_takeover(&app2);
         crate::telemetry::maybe_ask(&app2);
     });
+    crate::quit::watch_session();
     telemetry.count("app_launch");
     telemetry.start();
     updates.start();
@@ -358,12 +382,16 @@ fn start_housekeeping() {
 fn housekeeping() -> (usize, usize) {
     let k = knips();
     let open = open_item_ids();
+    // Was nur in Knips liegt, weil der Ablageordner nicht ging: noch einmal versuchen.
+    k.store.place_kept();
     let expired = k.store.expire(&open);
     let pins = k.pins.paths();
     let open_prefixes: Vec<String> = open.iter().map(|id| format!("{id}-")).collect();
     let keep = |path: &std::path::Path| {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        pins.iter().any(|p| p == path) || open_prefixes.iter().any(|p| name.starts_with(p.as_str()))
+        pins.iter().any(|p| p == path)
+            || open_prefixes.iter().any(|p| name.starts_with(p.as_str()))
+            || (k.recording.is_busy() && crate::recording::is_recording_file(path))
     };
     let removed = paths::clean_temp(Some(std::time::Duration::from_secs(24 * 3600)), &keep);
     if expired + removed > 0 {

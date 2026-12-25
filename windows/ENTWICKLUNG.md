@@ -106,6 +106,8 @@ Alle zusammen: `scripts/selftest.ps1` (macht die CI). Nur einige in der CI, ohne
 | `sharing` | Knips-Fenster in Bildschirmübertragungen (Ausschluss wie in der echten App): Einstellungen, Karte, Menü, Pin für andere Apps sichtbar, Einblendung und Leisten ausgeschlossen; ein Bildschirmbild (wie Discord/OBS) zeigt die Einstellungen; Wartezeit des Ausschlusses gemessen; eigenes Standbild ohne Knips-Fenster, dabei auf dem Bildschirm unverändert; Schalter „In Bildschirmübertragungen verbergen“ über die Oberfläche (an: alle Fenster sofort aus, auch neue; aus: wieder sichtbar); verborgenes Menü und verborgene Leisten liegen nach einem Standbild bzw. ohne Ausschluss nicht im Bild; Videoaufnahme bis zum Countdown: Karten weg, Menü zu, Fenster aus dem Video, danach zurück. Bilder `einstellungen-datenschutz-uebertragung.png`, `sharing-*.png` (Bildschirmbilder) |
 | `update` | automatische Aktualisierung gegen einen lokalen Feed (127.0.0.1, Testkanal), installiert nichts: Regeln (ohne Testkanal nie, Weitergabe nur HTTPS), gleiche/ältere Version → nichts, veränderte Datei, fremder Schlüssel, Version passt nicht zur Signatur → verworfen, richtig signiert → geladen und bereit (Zwischenspeicher), kein zweiter Download, automatisch höchstens einmal am Tag und nie mit ausgeschalteter Einstellung, „Jetzt suchen“ über Thread und Knopf, Installieren gesperrt bei Aufnahme/Scroll/Speichern/offenen Editoren (Knöpfe in Menü und Einstellungen nennen den Grund), Zwischenspeicher nach Neustart (verändert → verworfen). Bilder `einstellungen-about-update[-dunkel].png`, `menu-update.png`. Echte Installation: `scripts/update-test.ps1` (siehe „Automatische Aktualisierung“) |
 | `storage` | Umzug aus dem Installationsordner (bis 1.0.0) an den Ort der App-Kennung, Zwischendateien (Start: alles, regelmäßig: nur Altes, Pins bleiben), Video-Vorschaubilder gehen mit Löschen/„Originale löschen“, Ablauf nach der Frist (geöffnete bleiben), Papierkorb-Erkennung (lokal ja, `\\localhost\C$` nein); in der CI der Druck-Tasten-Vermerk in `HKCU\Software\Knips` |
+| `safety` | Es geht nichts verloren (ohne Fenster, läuft auch in der Attrappe): Ablageordner weg → `Bilder\Knips` mit Hinweis, beide weg → Aufnahme bleibt in Knips unter ihrem Namen, wird einmal erklärt, verfällt nicht und kommt von selbst in den Ordner, sobald er wieder da ist (die zensierte Fassung, nicht das Original); Ordner verschwindet vor dem Speichern im Editor; Absturz mittendrin (Eintrag ohne Datei, Original ohne oder mit zerrissenem Eintrag, halb gelöscht, abgelaufen, schon bearbeitet → bleibt unberührt); Löschen, während die Datei noch ausweicht; unlesbare Einstellungen. Unter Windows dazu Videos, Ablage auf einem zweiten Laufwerk, eine Datei, die ein anderes Programm festhält (Fehler, alte Fassung bleibt; kurz festgehalten → klappt trotzdem) und die Videogrößen, die der H.264-Encoder annehmen muss |
+| `quit` | Beenden und Herunterfahren (echte Fenster und Maus, beendet nicht wirklich: `quit::TEST_LEFT`): Bild-Editor mit frischem Zensurbalken speichert und schließt sich, Video-Editor fragt (Abbrechen → Knips läuft weiter, Speichern, Verwerfen), laufende Aufnahme und Scroll-Screenshot werden abgeschlossen, festgehaltene Datei → Meldung, Knips und Editor bleiben offen; dasselbe über `WM_QUERYENDSESSION` (`session::test::query`) mit Zeiten und Grund; Abschluss im letzten Moment und Rettung beim nächsten Start; Platte fast voll vor und während einer Aufnahme. Bild `beenden-rueckfrage-video.png` |
 
 Aktualisierung von Ende zu Ende: `scripts/update-test.ps1` (nur CI, installiert wirklich; Schritt „Aktualisierung
 (Ende zu Ende)“ in `windows.yml`, einzeln mit `-f selbsttests=update`).
@@ -250,7 +252,7 @@ HTTPS, keine HTTP-Ausnahme, Installer passiv, Schlüssel im Minisign-Format). Re
   ohne neuen Download wieder bereit (`restore_update` + `verify`; verändert → verworfen), nach der Installation räumt
   der Start den Ordner weg. Status für die Oberfläche: `Bootstrap.update` (`UpdateStatus`), Änderungen über
   `bootstrap-changed`.
-- **Installieren:** Menü → „Beenden“ (`update::quit`, ohne Neustart; wartet höchstens 10 s auf Schreibvorgänge) oder
+- **Installieren:** Menü → „Beenden“ (`quit::leave`, ohne Neustart, siehe „Beenden und Herunterfahren“) oder
   „Neu starten und aktualisieren“ (`update_install`, Menü-Hinweis und Einstellungen → Über Knips; mit Neustart). Nie
   während einer Aufnahme, eines Scroll-Screenshots, offener Schreibvorgänge (`Store::writing`, `VideoJobs::busy`);
   der Knopf zusätzlich nicht bei offenen Editoren — er nennt den Grund statt eines Fensters. Der NSIS-Installer läuft
@@ -265,6 +267,35 @@ HTTPS, keine HTTP-Ausnahme, Installer passiv, Schlüssel im Minisign-Format). Re
   `scripts/update-server.mjs`; Gegenproben, Neustart-Weg, Beenden-Weg, Zwischenspeicher), Feed-Werkzeug
   `scripts/update-feed.mjs` (erzeugt und prüft `latest.json` ohne Abhängigkeiten, gleiche Prüfung wie das Plugin).
   In der Oberfläche: `pnpm dev`, Adresse mit `?update` (Version bereit), `?updatefehler`, `?updateaus`.
+
+## Beenden und Herunterfahren
+
+`src-tauri/src/quit.rs`, Gegenstück zu `QuitGuard` auf dem Mac.
+
+- **Menü → „Beenden“** (`quit::request`): Eine laufende Aufnahme und ein Scroll-Screenshot werden abgeschlossen, Bild-Editoren
+  speichern und schließen sich, Video-Editoren fragen nacheinander nach ungespeicherten Änderungen. Dann wartet Knips auf offene
+  Schreibvorgänge (höchstens 10 s, auf den Abschluss einer Aufnahme 60 s). Nach 1,5 s sagt eine Einblendung, warum Knips noch
+  da ist. „Abbrechen“ in der Rückfrage, eine gescheiterte Zensur oder ein Speicherfehler brechen das Beenden ab (`quit_cancel`
+  aus den Editoren, `Knips::alert`), sonst wäre die Meldung sofort wieder weg. Ein zweites „Beenden“ holt die Rückfrage
+  nach vorn bzw. fragt „Trotzdem beenden?“. Solange Knips sich beendet, beginnt keine neue Aufnahme.
+- **Abmelden und Herunterfahren:** tao behandelt `WM_QUERYENDSESSION` nicht, deshalb hört `knips_platform::session` mit einem
+  eigenen verborgenen Fenster in einem eigenen Thread darauf. Knips speichert in den vier Sekunden, die Windows lässt, alles
+  wie oben. Nur wenn sonst etwas verloren ginge (Rückfrage im Video-Editor, Export läuft), hält es das Herunterfahren auf und
+  nennt den Grund in der Übersicht von Windows (`ShutdownBlockReasonCreate`).
+- **Im letzten Moment** (`RunEvent::Exit`, auch wenn Windows Knips trotzdem beendet): Die Datei einer laufenden Aufnahme
+  bekommt ihren Abschluss, ohne den sie nicht lesbar wäre, und ein angekündigtes Bild kommt in die Zwischenablage. Den Rest
+  legt der nächste Start ab (`recording::rescue_interrupted`, `Store::recover`).
+
+## Bildschirmaufnahme: Grenzen und Fehler
+
+- **Größe:** H.264 nimmt höchstens 4096 × 2304 Pixel an (Level 5.2), HEVC 4096 an der langen Kante. `knips_core::videosize::fit`
+  verkleinert größere Bereiche gleichmäßig, wie auf dem Mac.
+- **Platte fast voll:** Unter 300 MB beginnt keine Aufnahme, eine laufende endet von selbst und ist gespeichert. Endet eine
+  Aufnahme ohne Zutun (Bildschirm abgesteckt, Encoder-Fehler, Platte), sagt eine Meldung, warum.
+- **Encoder kommt nicht mit:** Der Sink Writer sammelt unbegrenzt, was der Encoder nicht schafft; bei 4K wären das Gigabytes.
+  Ab einem Rückstau (`pure::max_backlog`) lässt der Recorder deshalb Bilder aus, der Export wartet.
+- **Unterbrochen:** Eine Aufnahme ohne Abschluss (Absturz, Stromausfall) ist unter Windows nicht lesbar. Sie bleibt nicht
+  als Rest liegen; abgeschlossene, aber noch nicht abgelegte holt der nächste Start.
 
 ## Kürzel (Windows-Standard)
 
@@ -350,7 +381,20 @@ Bis 1.0.0 lagen die Originale im Installationsordner und die Einstellungen in `%
 - **Speichern:** Fehler bleiben nicht stumm. Der Editor wartet, bis die Datei im Ablageordner ersetzt
   ist (`store::Written`); sonst Dialog „Nicht gespeichert“ (Grund; die Datei hat noch den alten Stand),
   „Fertig“ schließt nur nach Erfolg. Fehler beim Speichern nach der Aufnahme und beim Löschen meldet
-  `Store::set_on_error` als Dialog.
+  `Store::set_on_error` als Dialog. Geschrieben wird immer erst daneben, dann ersetzt (`write_atomic`); hält ein Virenscanner
+  die Datei kurz fest, versucht Knips es noch einmal.
+- **Ablageordner nicht erreichbar** (Laufwerk abgezogen, keine Schreibrechte, „Überwachter Ordnerzugriff“): Die Datei kommt
+  nach `Bilder\Knips`, mit Hinweis. Geht auch das nicht, bleibt sie unter ihrem Namen in Knips
+  (`items\<id>\<Name>.png`, `Store::is_kept`); Kopieren, Ziehen und Bearbeiten gehen wie sonst. Solche Aufnahmen verfallen
+  nicht, „Originale löschen“ verschont sie, und sobald ein Ordner wieder erreichbar ist, legt `place_kept` sie dort ab
+  (beim Start, nach der nächsten geglückten Aufnahme, nach einem Ordnerwechsel). Knips weicht nur aus, wenn der ganze Ordner
+  fehlt. Lässt sich bloß die Datei nicht ersetzen, bleibt es ein Fehler, sonst läge dort unbemerkt die alte Fassung.
+- **Absturz mittendrin:** Zuerst kommt das Original samt Eintrag auf die Platte, dann die Datei im Ablageordner. Der Start
+  holt nach, was fehlt (`Store::recover`): Eintrag ohne Datei, Original ohne lesbaren Eintrag. War die Aufnahme schon
+  bearbeitet, bleibt das Original in Knips, denn es ist unzensiert. Löschen legt vorher den Vermerk `geloescht` an, damit
+  nichts zurückkommt.
+- **Einstellungen:** `settings.json` wird Feld für Feld gelesen (`knips_core::lenient`): Ein unbekannter oder
+  unlesbarer Wert kostet nur sich selbst. Eine abgeschnittene Datei bleibt als `settings.defekt.json` liegen.
 - **Löschen:** in den Papierkorb (`FOF_WANTNUKEWARNING` als Netz). Laufwerke ohne Papierkorb
   (`shell::can_trash`: Netzlaufwerk, Wechseldatenträger, „sofort löschen“, Richtlinie) → erst Rückfrage
   „Endgültig löschen?“ (`store::delete_item`). Klappt der Papierkorb nicht, bleibt die Datei liegen.
@@ -432,8 +476,8 @@ Testkanal); Job `signatur`: `latest.json` über den Authenticode-signierten Inst
 Noch offen: ein echtes Update von GitHub (erst zwischen zwei veröffentlichten Versionen mit Updater möglich),
 Proxy- und Firmennetze.
 
-25.12.2026: Links, Zwischenablage und das Warten auf die Zensur arbeiten wie auf dem Mac (Rückfrage ohne Schalter, Absender,
-Quelle „Link“, Text erst nach Rückfrage; zensierte Fassung ersetzt das Original in der Zwischenablage).
+CI 25.12.2026 (Links, Zwischenablage, Warten auf die Zensur wie auf dem Mac): alle 22 Selbsttests grün. Rückfrage ohne
+Schalter, Absender, Quelle „Link“, Text erst nach Rückfrage; die zensierte Fassung ersetzt das Original in der Zwischenablage.
 
 ## Windows-Ausgaben und ältere Versionen
 

@@ -1,11 +1,11 @@
-//! Angaben für die Nutzungsstatistik (Windows-Version, Anzeigesprache) und wer Knips gestartet hat.
+//! Angaben für die Nutzungsstatistik (Windows-Version, Anzeigesprache), wer Knips gestartet hat, freier Speicherplatz.
 
 use std::path::{Path, PathBuf};
 
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
-use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -59,6 +59,15 @@ pub fn ui_language() -> String {
     } else {
         String::new()
     }
+}
+
+/// Freier Speicherplatz (für diesen Benutzer) auf dem Laufwerk von `folder`, in Bytes.
+pub fn free_space(folder: &Path) -> Option<u64> {
+    let folder = wide_path(folder);
+    let mut free = 0u64;
+    // SAFETY: Pfad endet mit 0, Ausgabezeiger zeigt auf eine lokale Variable.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(folder.as_ptr()), Some(&mut free), None, None) }.ok()?;
+    Some(free)
 }
 
 // ---------------------------------------------------------------- Wer hat Knips gestartet?

@@ -115,6 +115,7 @@ if (!inTauri) {
     mockEmit("bootstrap-changed", { ...mockBootstrap, settings, telemetryConsent });
   });
   registerMock("telemetry_count", () => {});
+  registerMock("quit_cancel", () => {});
   registerMock("update_check", () => {});
   registerMock("update_install", () => {
     throw "Erst die offenen Editoren schließen.";

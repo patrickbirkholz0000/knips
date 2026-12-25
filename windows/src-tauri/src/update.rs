@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 use knips_core::update::{self as upd, Feed};
 use parking_lot::{Condvar, Mutex};
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+#[cfg(feature = "dev")]
+use tauri::AppHandle;
+use tauri::Manager;
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
 use crate::app::try_knips;
@@ -460,7 +462,7 @@ impl Updates {
         if k.recording.is_busy() {
             return Some(Blocker::Recording);
         }
-        if k.scroll.is_active() {
+        if k.scroll.is_busy() {
             return Some(Blocker::Scroll);
         }
         if k.store.writing() || k.video.busy() {
@@ -516,27 +518,6 @@ impl Updates {
     }
 }
 
-/// Menü → „Beenden“. Liegt ein geprüftes Update bereit, installiert Knips es jetzt (ohne Neustart) — außer während
-/// einer Aufnahme oder eines Scroll-Screenshots; auf offene Schreibvorgänge wartet es höchstens 10 s. Sonst wie bisher.
-pub fn quit(app: &AppHandle) {
-    crate::menu::close(app);
-    let app = app.clone();
-    std::thread::spawn(move || {
-        if let Some(k) = try_knips() {
-            if k.updates.is_ready() {
-                let deadline = Instant::now() + Duration::from_secs(10);
-                while k.updates.blocker(false) == Some(Blocker::Writing) && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                if let Err(why) = k.updates.install(false) {
-                    log::info!("Aktualisierung beim Beenden ausgelassen: {why}");
-                }
-            }
-        }
-        app.exit(0);
-    });
-}
-
 /// Testkanal über `http://127.0.0.1` (lokaler Server der CI): Das Plugin ließe die Adresse sonst nicht zu. Nur in
 /// Entwickler-Builds und nur für `http://` auf diesen Rechner — die Weitergabe-Konfiguration kennt nur HTTPS.
 #[cfg(feature = "dev")]
@@ -569,7 +550,7 @@ pub fn handle_test_command(app: &AppHandle, command: &str) -> bool {
                 }
             });
         }
-        "debug-quit" => quit(app),
+        "debug-quit" => crate::quit::request(app),
         _ => return false,
     }
     true

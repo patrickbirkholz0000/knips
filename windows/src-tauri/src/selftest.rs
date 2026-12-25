@@ -5,14 +5,16 @@
 //! Ohne Fenster: detect, output, selection, capture, record [s], track, video, perf, hotkeys
 //! (simulierte Tastendrücke), clipboard (echte Zwischenablage, nur für die CI), telemetry
 //! (Nutzungsstatistik gegen einen lokalen Server auf 127.0.0.1), storage (Umzug alter Daten,
-//! Aufräumen, Ablauf, Papierkorb; in der CI auch der Druck-Tasten-Vermerk in der Registry).
+//! Aufräumen, Ablauf, Papierkorb; in der CI auch der Druck-Tasten-Vermerk in der Registry),
+//! safety (Ablageordner weg, Absturz mittendrin, kaputte Einstellungen) — `selftest_safety.rs`.
 //! Mit Fenstern (startet die App unsichtbar für den Nutzer, fotografiert nur eigene Fenster): ui, render,
 //! links (Rückfrage vor knips://-Aufnahmen; Aufnahmen sind durch eine Liste ersetzt, nimmt nie auf),
 //! nomedia (Windows N/KN ohne Media Feature Pack) und oldwin (Windows vor 10 2004) — `selftest_media.rs`;
 //! firstshot (erstes Standbild eines frischen Prozesses, Overlay beim Erscheinen; mit Kindprozess `firstshot-roh`)
 //! und sharing (Knips-Fenster in Bildschirmübertragungen) — `selftest_capture.rs`;
 //! hotkeyrecord (Kürzel in den Einstellungen ändern, Tasten wie von der Tastatur) — `selftest_hotkeys.rs`;
-//! update (automatische Aktualisierung gegen einen lokalen Feed, installiert nichts) — `selftest_update.rs`.
+//! update (automatische Aktualisierung gegen einen lokalen Feed, installiert nichts) — `selftest_update.rs`;
+//! quit (Beenden und Herunterfahren mit offenen Editoren und laufender Aufnahme) — `selftest_safety.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -37,7 +39,7 @@ use crate::settings::SettingsStore;
 use crate::store::Store;
 use crate::wm;
 
-const WINDOW_TESTS: [&str; 9] = ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update"];
+const WINDOW_TESTS: [&str; 10] = ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit"];
 
 /// Kindprozess von `links`: Knips mit `knips://pin` als einzigem Argument gestartet. Nach dem Start (und
 /// einer Pause, in der eine verspätete zweite Meldung ankäme) muss genau ein Aufruf angekommen sein.
@@ -130,6 +132,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "clipboard" => clipboard_test(),
         "telemetry" => telemetry_test(&out),
         "storage" => storage(&out),
+        "safety" => crate::selftest_safety::safety(&out),
         // Kindprozess von `links`: steht für einen zweiten Start von Knips.
         "warten" => {
             std::thread::sleep(Duration::from_secs(10));
@@ -526,7 +529,7 @@ fn output(out: &Path) -> Result<()> {
 // ------------------------------------------------------------------ storage
 
 /// Wartet bis zu `secs` Sekunden, bis `ok` gilt (Löschen läuft im Hintergrund).
-fn eventually(secs: u64, ok: impl Fn() -> bool) -> bool {
+pub(crate) fn eventually(secs: u64, ok: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < deadline {
         if ok() {
@@ -1650,6 +1653,7 @@ pub fn after_setup(app: &AppHandle) {
             "sharing" => crate::selftest_capture::sharing(&app, &out),
             "hotkeyrecord" => crate::selftest_hotkeys::hotkey_record(&app, &out),
             "update" => crate::selftest_update::update(&app, &out),
+            "quit" => crate::selftest_safety::quit(&app, &out),
             "startlink" => start_link_result(),
             _ => Ok(()),
         };

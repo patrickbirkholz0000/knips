@@ -33,6 +33,7 @@ const COMMANDS: &[&str] = &[
     "open_history",
     "open_url",
     "quit_app",
+    "quit_cancel",
     "menu_resize",
     "menu_close",
     "choose_save_folder",

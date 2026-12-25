@@ -41,6 +41,10 @@ impl Coordinator {
     /// das Auswahl-Overlay nimmt ⏎ und Klicks erst nach der Schutzzeit an.
     pub fn perform_from(&self, action: HotkeyAction, source: CaptureSource) {
         std::thread::spawn(move || {
+            if knips().quit.active() {
+                knips().hud.show("Knips wird gerade beendet", "error");
+                return;
+            }
             let c = &knips().coordinator;
             match action {
                 HotkeyAction::CaptureArea => c.capture_interactive(false, source),

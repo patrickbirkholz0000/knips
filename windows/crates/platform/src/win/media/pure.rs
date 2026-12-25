@@ -105,6 +105,39 @@ pub fn effective_fps(nominal: f64, pts: &[i64]) -> f64 {
 
 // ───────────────────────── Bildraten-Begrenzung ─────────────────────────
 
+/// So viele Bilder (NV12) dürfen auf den Encoder warten: höchstens 256 MB, aber genug für Encoder, die einige Bilder
+/// vorausschauen.
+pub fn max_backlog(w: usize, h: usize) -> u64 {
+    (256 * 1024 * 1024 / nv12_len(w, h).max(1) as u64).clamp(16, 60)
+}
+
+/// Bremse für die Aufnahme: Kommt der Encoder nicht nach (4K mit 60 Bildern ohne Hardware), entfallen Bilder, statt dass
+/// sie sich im Speicher stapeln.
+#[derive(Default)]
+pub struct Overload {
+    since: Option<i64>,
+    /// So viele Bilder wurden zurückgestellt (Protokoll).
+    pub deferred: u32,
+}
+
+impl Overload {
+    /// Bild zur Zeit `t` zurückstellen? Spätestens nach einer Sekunde kommt doch wieder eins durch, damit das Video nie
+    /// ganz stehen bleibt.
+    pub fn check(&mut self, backlog: u64, limit: u64, t: i64) -> bool {
+        if backlog <= limit {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(t);
+        if t - since >= TICKS {
+            self.since = Some(t);
+            return false;
+        }
+        self.deferred += 1;
+        true
+    }
+}
+
 /// Bildschirmaufnahme liefert Bilder nur bei Änderungen. Zu schnelle Bilder (näher als 1/fps)
 /// werden zurückgestellt und erst zum Fälligkeitszeitpunkt ausgegeben, damit das letzte Bild
 /// einer Änderungsserie nie verloren geht.
@@ -150,13 +183,7 @@ impl FrameGate {
             }
         }
     }
-    /// Zurückgestelltes Bild jetzt ausgeben; liefert den Zeitstempel (`last + interval`).
-    pub fn emit_deferred(&mut self) -> i64 {
-        let pts = self.last.map(|l| l + self.interval).unwrap_or(0);
-        self.last = Some(pts);
-        pts
-    }
-    /// Bild zu beliebiger Zeit `t` ausgeben (Klick-Animation), streng aufsteigend.
+    /// Bild zu beliebiger Zeit `t` ausgeben (zurückgestelltes Bild, Klick-Animation), streng aufsteigend.
     pub fn emit_at(&mut self, t: i64) -> i64 {
         let pts = match self.last {
             Some(l) => t.max(l + 1),
@@ -510,11 +537,29 @@ mod tests {
         let mut g = FrameGate::new(30); // 333_333
         assert_eq!(g.check(5_000), Gate::Emit(5_000));
         assert_eq!(g.check(100_000), Gate::Defer(5_000 + 333_333));
-        assert_eq!(g.emit_deferred(), 338_333);
+        assert_eq!(g.emit_at(338_333), 338_333);
         // 10 % Toleranz
         assert_eq!(g.check(338_333 + 300_000), Gate::Emit(638_333));
         // Streng aufsteigend auch bei gleichen Zeiten
         assert_eq!(g.emit_at(0), 638_334);
+    }
+
+    #[test]
+    fn ueberlasteter_encoder_bekommt_weniger_bilder() {
+        assert_eq!(max_backlog(3840, 2160), 21);
+        assert_eq!(max_backlog(4096, 4096), 16);
+        assert_eq!(max_backlog(640, 360), 60);
+        let mut o = Overload::default();
+        assert!(!o.check(21, 21, 0));
+        // Rückstau: zurückstellen, nach einer Sekunde kommt ein Bild durch, danach wieder zurückstellen.
+        assert!(o.check(22, 21, 0));
+        assert!(o.check(30, 21, TICKS / 2));
+        assert!(!o.check(30, 21, TICKS));
+        assert!(o.check(30, 21, TICKS + 333_333));
+        // Aufgeholt: normal weiter.
+        assert!(!o.check(3, 21, 2 * TICKS));
+        assert!(o.check(22, 21, 9 * TICKS));
+        assert_eq!(o.deferred, 4);
     }
 
     #[test]

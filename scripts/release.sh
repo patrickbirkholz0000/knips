@@ -116,8 +116,11 @@ scripts/appcast.sh build/Knips.app "$DMG" "https://github.com/$REPO/releases/dow
 xmllint --noout "$APPCAST" || die "$APPCAST ist kein gültiges XML."
 
 # --- Release-Text --------------------------------------------------------------------------------------
+# Was neu ist, steht am besten in eigenen Worten in docs/neuerungen/<version>.md (beginnt mit „## Neu in <version>“).
+# Ohne die Datei zählt der Text die Commits seit der letzten Version auf.
 EXE="Knips_${VERSION}_x64-setup.exe"
 NOTES="build/release-notes-$TAG.md"
+NEWS="docs/neuerungen/$VERSION.md"
 PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$TAG^" 2>/dev/null || true)
 {
   cat <<EOF
@@ -156,7 +159,13 @@ Oder in PowerShell, ohne SmartScreen-Abfrage: \`irm https://knips.velno.ai/insta
 Signatur der Windows-Dateien: [Code signing policy](https://github.com/$REPO#code-signing-policy).
 
 EOF
-  if [[ -n "$PREV" ]]; then
+  if [[ -f "$NEWS" ]]; then
+    cat "$NEWS"
+    if [[ -n "$PREV" ]]; then
+      echo
+      echo "Alle Änderungen: [$PREV…$TAG](https://github.com/$REPO/compare/$PREV...$TAG)"
+    fi
+  elif [[ -n "$PREV" ]]; then
     echo "## Änderungen seit $PREV"
     echo
     git log --no-merges --reverse --pretty='- %s' "$PREV..$TAG"

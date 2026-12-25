@@ -1,5 +1,5 @@
-// Setzt die Version für einen Release-Build in package.json, src-tauri/tauri.conf.json und Cargo.toml
-// ([workspace.package]). Nur im Arbeitsverzeichnis der CI, wird nicht eingecheckt.
+// Setzt die Version in package.json, src-tauri/tauri.conf.json und Cargo.toml ([workspace.package]).
+// Der Release-Build macht das im Arbeitsverzeichnis der CI, eingecheckt wird es mit jeder neuen Version.
 //   node scripts/set-version.mjs 1.2.0      (aus windows/)
 import fs from "node:fs";
 
@@ -10,9 +10,13 @@ if (!/^\d+\.\d+\.\d+$/.test(version)) {
 }
 
 for (const file of ["package.json", "src-tauri/tauri.conf.json"]) {
-  const json = JSON.parse(fs.readFileSync(file, "utf8"));
-  json.version = version;
-  fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
+  // Nur diese Zeile, der Rest der Datei bleibt, wie er ist.
+  const text = fs.readFileSync(file, "utf8").replace(/^ {2}"version": "[^"]*"/m, `  "version": "${version}"`);
+  if (JSON.parse(text).version !== version) {
+    console.error(`${file}: version nicht gefunden`);
+    process.exit(1);
+  }
+  fs.writeFileSync(file, text);
 }
 
 const cargo = fs.readFileSync("Cargo.toml", "utf8");

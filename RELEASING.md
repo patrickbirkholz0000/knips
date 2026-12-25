@@ -308,7 +308,8 @@ Das Skript
 4. pusht das Tag; das startet `release.yml` (Windows-Installer, etwa 20–30 Minuten, mit SignPath dazu die
    beiden Freigaben),
 5. legt den Release-**Entwurf** mit DMG, Prüfsumme, `appcast.xml` und Release-Text an
-   (`build/release-notes-vX.Y.Z.md`),
+   (`build/release-notes-vX.Y.Z.md`; was neu ist, kommt aus `docs/neuerungen/X.Y.Z.md`, ohne diese Datei stehen dort die
+   Commits seit der letzten Version),
 6. wartet auf den Windows-Lauf und prüft, dass Installer, `appcast.xml` und `latest.json` am Entwurf hängen.
 
 Scheitert es vor dem Push, entfernt es ein selbst angelegtes Tag wieder. Danach den Entwurf selbst ansehen,

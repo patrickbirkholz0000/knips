@@ -194,7 +194,7 @@ import SwiftUI
 
     private func reveal() {
         save(close: false)
-        NSWorkspace.shared.activateFileViewerSelecting([CaptureStore.shared.current(item).fileURL])
+        CaptureStore.shared.reveal(item)
     }
 
     @objc func copy(_ sender: Any?) { perform(.copy) }

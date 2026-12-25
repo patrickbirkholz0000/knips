@@ -53,6 +53,24 @@ enum ImageIOHelper {
         return CGImageSourceCreateImageAtIndex(src, 0, nil)
     }
 
+    /// Fremde Bilder so gedreht, wie sie gemeint sind: Hochkant fotografierte liegen oft quer in der Datei, mit einem
+    /// Vermerk zur Drehung (EXIF). `CGImageSourceCreateImageAtIndex` beachtet ihn nicht.
+    static func upright(_ source: CGImageSource) -> CGImage? {
+        let index = CGImageSourceGetPrimaryImageIndex(source)
+        let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+        func number(_ key: CFString) -> Int { (props?[key] as? NSNumber)?.intValue ?? 0 }
+        let longest = max(number(kCGImagePropertyPixelWidth), number(kCGImagePropertyPixelHeight))
+        if number(kCGImagePropertyOrientation) > 1, longest > 0 {
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: longest,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+            ]
+            if let turned = CGImageSourceCreateThumbnailAtIndex(source, index, opts as CFDictionary) { return turned }
+        }
+        return CGImageSourceCreateImageAtIndex(source, index, nil)
+    }
+
     static func thumbnail(_ url: URL, maxPixel: Int) -> CGImage? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [
@@ -422,15 +440,17 @@ enum Clipboard {
     /// von Knips tragen 144 dpi (2), alles andere gilt als 1 Pixel je Punkt, wie in jedem anderen Programm.
     static func image() -> (image: CGImage, scale: CGFloat)? {
         guard let pb = board else { return nil }
-        if let data = pb.data(forType: .png) ?? pb.data(forType: .tiff),
-           let src = CGImageSourceCreateWithData(data as CFData, nil),
-           let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
-            return (img, ImageIOHelper.pointScale(of: src))
+        // PNG und TIFF legen fast alle Programme ab, manche nur JPEG, HEIC oder WebP.
+        let others = (pb.types ?? []).filter { UTType($0.rawValue)?.conforms(to: .image) ?? false }
+        for type in [.png, .tiff] + others {
+            if let data = pb.data(forType: type), let src = CGImageSourceCreateWithData(data as CFData, nil), let img = ImageIOHelper.upright(src) {
+                return (img, ImageIOHelper.pointScale(of: src))
+            }
         }
         let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true,
                                                              .urlReadingContentsConformToTypes: [UTType.image.identifier]]
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: options) as? [URL], let url = urls.first(where: \.isFileURL),
-           let src = CGImageSourceCreateWithURL(url as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+           let src = CGImageSourceCreateWithURL(url as CFURL, nil), let img = ImageIOHelper.upright(src) {
             return (img, ImageIOHelper.pointScale(of: src))
         }
         return nil

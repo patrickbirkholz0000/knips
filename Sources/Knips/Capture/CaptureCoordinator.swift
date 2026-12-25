@@ -5,7 +5,8 @@ import ScreenCaptureKit
     static let shared = CaptureCoordinator()
 
     private var overlay: SelectionOverlay?
-    /// Zuletzt aufgenommener Bereich (Bildschirm + Rechteck in Punkten) für „Letzten Bereich wiederholen“.
+    /// Zuletzt aufgenommener Bereich für „Letzten Bereich wiederholen“: Bildschirm und Rechteck in Punkten ab seiner oberen
+    /// linken Ecke — so trifft es nach einem Wechsel der Auflösung dieselbe Stelle.
     private var lastArea: (displayID: CGDirectDisplayID, rect: CGRect)?
     /// Quelle des laufenden Scroll-Screenshots — `ScrollCaptureController` meldet sein Ergebnis ohne Quelle.
     private var scrollSource: CaptureSource = .user
@@ -94,7 +95,7 @@ import ScreenCaptureKit
         Task {
             defer { stillInFlight = false }
             do {
-                guard let frozen = try await still(of: screen) else { return }
+                guard let frozen = try await still(of: screen) else { throw CaptureError.noDisplay }
                 Sounds.playShutter()
                 Telemetry.count(.captureFullscreen)
                 finish(image: frozen.image, scale: frozen.scale, screen: screen, source: source)
@@ -115,16 +116,16 @@ import ScreenCaptureKit
             case .cancelled:
                 return
             case .fullScreen(let screen):
-                guard let f = still(for: screen) else { return }
+                guard let f = still(for: screen) else { return report(CaptureError.noDisplay) }
                 Telemetry.count(.captureFullscreen)
                 finish(image: f.image, scale: f.scale, screen: screen, source: source)
             case .area(let screen, let rect):
-                guard let f = still(for: screen), let image = ScreenCapture.crop(f, localRect: rect) else { return }
-                lastArea = (screen.displayID, rect)
+                guard let f = still(for: screen), let image = ScreenCapture.crop(f, localRect: rect) else { return report(CaptureError.noDisplay) }
+                lastArea = (screen.displayID, Self.flipped(rect, in: screen.frame.size))
                 Telemetry.count(.captureArea)
                 finish(image: image, scale: f.scale, screen: screen, source: source)
             case .window(let w, let screen):
-                guard let f = still(for: screen) else { return }
+                guard let f = still(for: screen) else { return report(CaptureError.noDisplay) }
                 Telemetry.count(.captureWindow)
                 if let image = try? await ScreenCapture.captureWindow(w, content: frozen.content, scale: f.scale) {
                     finish(image: image, scale: f.scale, screen: screen, source: source)
@@ -142,15 +143,28 @@ import ScreenCaptureKit
     /// Nur Test-Sandbox: letzten Bereich setzen, ohne Maus.
     func debugSetLastArea(_ rect: CGRect) {
         guard Paths.testRoot != nil, let screen = NSScreen.main else { return }
-        lastArea = (screen.displayID, rect)
+        lastArea = (screen.displayID, Self.flipped(rect, in: screen.frame.size))
     }
     #endif
+
+    /// Ursprung unten links ↔ oben links, auf einem Bildschirm der Größe `size`.
+    nonisolated static func flipped(_ rect: CGRect, in size: CGSize) -> CGRect {
+        CGRect(x: rect.minX, y: size.height - rect.maxY, width: rect.width, height: rect.height)
+    }
+
+    /// Der gemerkte Bereich (ab oben links) auf dem Bildschirm, wie er heute ist (Ursprung unten links). `nil`: Er passt nicht
+    /// mehr ganz darauf. Einen halben Bereich nimmt Knips nicht stillschweigend auf.
+    nonisolated static func repeated(_ area: CGRect, on size: CGSize) -> CGRect? {
+        CGRect(origin: .zero, size: size).contains(area) ? flipped(area, in: size) : nil
+    }
 
     /// Gleicher Ausschnitt wie beim letzten Mal — ohne Overlay.
     func captureLastArea(source: CaptureSource = .user) {
         guard overlay == nil, !stillInFlight, ensurePermission() else { return }
-        guard let last = lastArea, let screen = NSScreen.screens.first(where: { $0.displayID == last.displayID }) else {
-            HUD.show("Noch kein Bereich aufgenommen", symbol: "rectangle.dashed")
+        let screen = NSScreen.screens.first { $0.displayID == lastArea?.displayID }
+        guard let last = lastArea, let screen, let rect = Self.repeated(last.rect, on: screen.frame.size) else {
+            HUD.show(lastArea == nil ? "Noch kein Bereich aufgenommen" : "Den letzten Bereich gibt es auf diesem Bildschirm nicht mehr",
+                     symbol: "rectangle.dashed")
             captureInteractive(windowMode: false, source: source)
             return
         }
@@ -159,7 +173,7 @@ import ScreenCaptureKit
             defer { stillInFlight = false }
             do {
                 guard let frozen = try await still(of: screen),
-                      let image = ScreenCapture.crop(frozen, localRect: last.rect) else { return }
+                      let image = ScreenCapture.crop(frozen, localRect: rect) else { throw CaptureError.noDisplay }
                 Sounds.playShutter()
                 Telemetry.count(.captureLastArea)
                 finish(image: image, scale: frozen.scale, screen: screen, source: source)

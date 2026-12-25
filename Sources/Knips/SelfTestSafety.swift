@@ -421,6 +421,79 @@ extension SelfTest {
         check(sizes.allSatisfy(fits) && sizes[0] == CGSize(width: 2880, height: 1800) && sizes[1] == CGSize(width: 4096, height: 2304),
               "H.264 höchstens 4096×2304 Pixel (\(sizes.map { "\(Int($0.width))×\(Int($0.height))" }.joined(separator: ", ")))")
         check(size(2560, 1600, hevc: true) == CGSize(width: 4096, height: 2560), "HEVC darf 4096×2560")
+        try await safetyVideoSizes(out, check)
+    }
+
+    /// Kein Bild wird gestaucht, und der Encoder nimmt jede Größe an, die Knips ihm gibt. Welche er ablehnt, hängt vom Mac ab
+    /// (Intel-Grafik, T2, Apple Silicon).
+    private static func safetyVideoSizes(_ out: URL, _ check: Check) async throws {
+        print("Größe der Videos:")
+        func fit(_ w: CGFloat, _ h: CGFloat, _ scale: CGFloat = 1, hevc: Bool = false) -> RecordingController.VideoFit {
+            RecordingController.fit(CGSize(width: w, height: h), scale: scale, hevc: hevc)
+        }
+        check(fit(701, 501) == .init(pixels: CGSize(width: 700, height: 500), scale: 1, taken: CGSize(width: 700, height: 500)), "701 × 501 pt → 700 × 500, nichts gestaucht")
+        check(fit(701, 501, 2) == .init(pixels: CGSize(width: 1402, height: 1002), scale: 2, taken: CGSize(width: 701, height: 501)), "Retina 2×: alles drin")
+        var squeezed: [String] = []
+        for w in stride(from: 16, through: 5120, by: 173) {
+            for h in stride(from: 16, through: 2880, by: 97) {
+                for (scale, hevc) in [(1.0, false), (2.0, false), (2.0, true)] {
+                    let f = fit(CGFloat(w), CGFloat(h), scale, hevc: hevc)
+                    let exact = abs(f.taken.width * f.scale - f.pixels.width) < 0.01 && abs(f.taken.height * f.scale - f.pixels.height) < 0.01
+                    let nearlyAll = f.taken.width <= CGFloat(w) && f.taken.height <= CGFloat(h) && CGFloat(w) - f.taken.width < 2 / f.scale && CGFloat(h) - f.taken.height < 2 / f.scale
+                    if !exact || !nearlyAll { squeezed.append("\(w)×\(h)@\(scale)") }
+                }
+            }
+        }
+        check(squeezed.isEmpty, "Maßstab in beide Richtungen gleich, höchstens die letzte Spalte und Zeile fehlt \(squeezed.prefix(3))")
+
+        for hevc in [false, true] {
+            var refused: [String] = []
+            for (w, h) in [(16, 16), (640, 16), (2000, 18), (4096, 16), (16, 900), (32, 32), (50, 50), (1366, 768), (4096, 2304)] {
+                if let why = await encode(width: w, height: h, hevc: hevc, to: out.appendingPathComponent("groesse.mp4")) { refused.append("\(w)×\(h): \(why)") }
+            }
+            check(refused.isEmpty, "\(hevc ? "HEVC" : "H.264")-Encoder nimmt winzige und große Videos an \(refused)")
+        }
+    }
+
+    /// Zehn Bilder mit den Einstellungen des Recorders schreiben und wieder lesen. Ergebnis: was nicht ging.
+    private static func encode(width: Int, height: Int, hevc: Bool, to url: URL) async -> String? {
+        try? FileManager.default.removeItem(at: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: ScreenRecorder.videoSettings(width: width, height: height, fps: 30, hevc: hevc))
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+            ])
+            guard writer.canAdd(input) else { return "Einstellungen abgelehnt" }
+            writer.add(input)
+            guard writer.startWriting() else { return writer.error?.localizedDescription ?? "Start" }
+            writer.startSession(atSourceTime: .zero)
+            for i in 0..<10 {
+                var made: CVPixelBuffer?
+                guard let pool = adaptor.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) == kCVReturnSuccess, let buffer = made else { return "kein Puffer" }
+                CVPixelBufferLockBaseAddress(buffer, [])
+                for (plane, value) in [(0, Int32(40 + i * 15)), (1, 128)] {
+                    if let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane) {
+                        memset(base, value, CVPixelBufferGetBytesPerRowOfPlane(buffer, plane) * CVPixelBufferGetHeightOfPlane(buffer, plane))
+                    }
+                }
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+                while !input.isReadyForMoreMediaData {
+                    if writer.status == .failed { return writer.error?.localizedDescription ?? "Schreiben" }
+                    try await Task.sleep(nanoseconds: 1_000_000)
+                }
+                guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 30)) else { return writer.error?.localizedDescription ?? "Bild \(i)" }
+            }
+            input.markAsFinished()
+            await writer.finishWriting()
+            guard writer.status == .completed else { return writer.error?.localizedDescription ?? "Abschluss" }
+            let size = try await VideoInfo.pixelSize(of: AVURLAsset(url: url))
+            return size == CGSize(width: width, height: height) ? nil : "gelesen \(size)"
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     /// Bilder ohne Eintrag: Das unberührte kommt zurück. Das bearbeitete Original ist unzensiert und bleibt in Knips. Passt das

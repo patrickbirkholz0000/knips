@@ -14,6 +14,9 @@ protocol RecordingSession: AnyObject, Sendable {
     /// Nach einem Schreibfehler: beendet die Aufnahme und lässt die Datei, wie sie ist. Lesbar ist sie bis zum letzten
     /// Zwischenstand. `nil`: Es wurde nichts geschrieben.
     func abandon() async -> URL?
+    /// Der Bildschirm hat eine andere Auflösung: ab jetzt diesen Teil aufnehmen (Punkte, Ursprung oben links). Die
+    /// Größe des Videos bleibt; bei anderem Seitenverhältnis steht das Bild mittig auf Schwarz.
+    func follow(_ sourceRect: CGRect) async
 }
 
 /// Bildschirmaufnahme mit festen Einstellungen.
@@ -31,6 +34,7 @@ final class ScreenRecordingSession: RecordingSession, @unchecked Sendable {
     func stop(deadline: Date?) async throws -> Double { try await recorder.stop(deadline: deadline) }
     func cancel() async { await recorder.cancel() }
     func abandon() async -> URL? { await recorder.abandon() }
+    func follow(_ sourceRect: CGRect) async { await recorder.follow(sourceRect) }
 }
 
 /// SCStream → AVAssetWriter (H.264-MP4). Läuft komplett auf einer eigenen Queue.
@@ -75,6 +79,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     private let queue = DispatchQueue(label: "de.birkgroup.knips.recorder", qos: .userInitiated)
     private var stream: SCStream?
+    private var config: SCStreamConfiguration?
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var micFeed: AudioFeed?
@@ -103,6 +108,28 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         return (mic, systemAudio)
     }
 
+    static func videoSettings(width w: Int, height h: Int, fps: Int, hevc: Bool) -> [String: Any] {
+        // HEVC braucht für gleiche Qualität gut die Hälfte der Bitrate.
+        let bitsPerPixel = hevc ? 0.05 : 0.09
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: max(1_500_000, min(40_000_000, Int(Double(w * h * fps) * bitsPerPixel))),
+            AVVideoExpectedSourceFrameRateKey: fps,
+            AVVideoMaxKeyFrameIntervalKey: fps * 2,
+        ]
+        if !hevc { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
+        return [
+            AVVideoCodecKey: hevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
+            AVVideoWidthKey: w,
+            AVVideoHeightKey: h,
+            AVVideoCompressionPropertiesKey: compression,
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ],
+        ]
+    }
+
     func start(_ o: Options) async throws {
         fps = o.fps
         let w = Int(o.pixelSize.width), h = Int(o.pixelSize.height)
@@ -115,26 +142,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         // Alle paar Sekunden ein lesbarer Zwischenstand: Stürzt der Mac ab, bleibt das Video bis dahin erhalten
         // (`CaptureStore.interruptedRecordings`). Nach dem Stopp ist es eine gewöhnliche MP4-Datei.
         writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)
-        // HEVC braucht für gleiche Qualität gut die Hälfte der Bitrate.
-        let bitsPerPixel = o.hevc ? 0.05 : 0.09
-        let bitrate = max(1_500_000, min(40_000_000, Int(Double(w * h * o.fps) * bitsPerPixel)))
-        var compression: [String: Any] = [
-            AVVideoAverageBitRateKey: bitrate,
-            AVVideoExpectedSourceFrameRateKey: o.fps,
-            AVVideoMaxKeyFrameIntervalKey: o.fps * 2,
-        ]
-        if !o.hevc { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
-        let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: o.hevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
-            AVVideoWidthKey: w,
-            AVVideoHeightKey: h,
-            AVVideoCompressionPropertiesKey: compression,
-            AVVideoColorPropertiesKey: [
-                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
-            ],
-        ])
+        let video = AVAssetWriterInput(mediaType: .video, outputSettings: Self.videoSettings(width: w, height: h, fps: o.fps, hevc: o.hevc))
         video.expectsMediaDataInRealTime = true
         guard writer.canAdd(video) else { throw RecorderError.writer("Videospur") }
         writer.add(video)
@@ -193,6 +201,17 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
         try await stream.startCapture()
         self.stream = stream
+        self.config = config
+    }
+
+    func follow(_ sourceRect: CGRect) async {
+        guard let stream, let config else { return }
+        config.sourceRect = sourceRect
+        do {
+            try await stream.updateConfiguration(config)
+        } catch {
+            Log.error("Aufnahme folgt der neuen Auflösung nicht: \(error.localizedDescription)")
+        }
     }
 
     /// Beendet die Aufnahme und liefert die Dauer in Sekunden. Mit zwei Tonspuren werden sie danach zu einer

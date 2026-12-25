@@ -52,7 +52,7 @@ import SwiftUI
             copy: { [weak self] in self?.copyFile() },
             reveal: { [weak self] in
                 guard let self else { return }
-                NSWorkspace.shared.activateFileViewerSelecting([self.model.item.fileURL])
+                CaptureStore.shared.reveal(self.model.item)
             }
         )))
         // Nur die Mindestgröße kommt aus SwiftUI; die Leisten passen sich der Breite an (ViewThatFits).

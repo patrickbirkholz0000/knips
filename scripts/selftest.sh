@@ -9,7 +9,7 @@ set -u
 cd "$(dirname "$0")/.."
 
 TESTS=("$@")
-(( ${#TESTS} )) || TESTS=(render detect output safety robust stitch video track audiomix telemetry update)
+(( ${#TESTS} )) || TESTS=(render detect output import safety robust stitch video track audiomix telemetry update)
 BIN="${KNIPS_BIN:-$PWD/build/Knips.app/Contents/MacOS/Knips}"
 OUT="${KNIPS_OUT:-$(mktemp -d -t knips-selbsttest)}"
 RUN=("$BIN")

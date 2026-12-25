@@ -29,6 +29,14 @@ import SwiftUI
     private var screen: NSScreen?
     private var scale: CGFloat = 2
     private var showsWindows = true
+    /// Was gerade aufgenommen wird. Ändert sich die Auflösung mittendrin, muss die Aufnahme folgen oder enden.
+    private var recorded: RecordedArea?
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+            onMainActor { RecordingController.shared.screensChanged() }
+        }
+    }
 
     /// localRect: Punkte relativ zum Bildschirm, Ursprung unten links.
     func begin(screen: NSScreen, display: SCDisplay, localRect: CGRect, content: SCShareableContent) {
@@ -39,19 +47,15 @@ import SwiftUI
             return
         }
         let settings = AppSettings.shared
-        let global = localRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
         let isFull = localRect.size == screen.frame.size
-
-        let pxScale = Self.pixelScale(for: localRect.size, scale: settings.recordingAtScreenSize ? 1 : screen.backingScaleFactor,
-                                      hevc: settings.recordingHEVC)
-        func even(_ v: CGFloat) -> CGFloat { max(2, (v / 2).rounded(.down) * 2) }
-        let pixelSize = CGSize(width: even(localRect.width * pxScale), height: even(localRect.height * pxScale))
-        scale = pxScale
-        let sourceRect = CGRect(x: localRect.minX, y: screen.frame.height - localRect.maxY, width: localRect.width, height: localRect.height)
+        let fit = Self.fit(localRect.size, scale: settings.recordingAtScreenSize ? 1 : screen.backingScaleFactor, hevc: settings.recordingHEVC)
+        scale = fit.scale
+        let area = RecordedArea(displayID: screen.displayID, screenSize: screen.frame.size, isFull: isFull,
+                                rect: CGRect(origin: CGPoint(x: localRect.minX, y: screen.frame.height - localRect.maxY), size: fit.taken))
 
         let url = Paths.temp.appendingPathComponent("aufnahme-\(UUID().uuidString).mp4")
         let recorder = ScreenRecorder(url: url)
-        let options = ScreenRecorder.Options(display: display, sourceRect: sourceRect, pixelSize: pixelSize,
+        let options = ScreenRecorder.Options(display: display, sourceRect: area.rect, pixelSize: fit.pixels,
                                              excludedApps: ScreenCapture.ownApp(in: content).map { [$0] } ?? [],
                                              fps: settings.recordingFPS, showsCursor: settings.recordingShowCursor,
                                              microphone: settings.recordingMicrophone, systemAudio: settings.recordingSystemAudio,
@@ -67,7 +71,24 @@ import SwiftUI
                 onMainActor { self?.writerFailed(error, from: session) }
             }
         }
-        run(session, screen: screen, global: global, isFull: isFull, countdown: settings.recordingCountdown)
+        run(session, screen: screen, global: area.global(on: screen.frame), isFull: isFull, countdown: settings.recordingCountdown, area: area)
+    }
+
+    /// Größe des Videos in Pixeln, Pixel je Punkt und wie viel vom gewählten Bereich (Punkte) darin steht.
+    struct VideoFit: Equatable {
+        var pixels: CGSize
+        var scale: CGFloat
+        var taken: CGSize
+    }
+
+    /// Videos haben gerade Kanten. Bei ungeraden Maßen fällt die letzte Spalte oder Zeile weg: Aus 701 × 501 pt werden
+    /// 700 × 500. Bis 1.0.2 wurde stattdessen das ganze Bild um ein Pixel gestaucht, und jede Schrift darin war weich.
+    nonisolated static func fit(_ size: CGSize, scale: CGFloat, hevc: Bool) -> VideoFit {
+        let s = pixelScale(for: size, scale: scale, hevc: hevc)
+        // Der Hauch mehr hält glatte Zahlen glatt: 4095,9999… soll nicht zu 4094 werden.
+        func even(_ v: CGFloat) -> CGFloat { max(2, ((v + 1e-6) / 2).rounded(.down) * 2) }
+        let pixels = CGSize(width: even(size.width * s), height: even(size.height * s))
+        return VideoFit(pixels: pixels, scale: s, taken: CGSize(width: min(size.width, pixels.width / s), height: min(size.height, pixels.height / s)))
     }
 
     /// Pixel je Punkt des Videos: höchstens 4096 an der langen Kante, bei H.264 dazu höchstens 4096 × 2304 Pixel
@@ -90,7 +111,8 @@ import SwiftUI
     }
 
     /// Countdown → Start → Aufnahme. `showsWindows: false` nur im Selbsttest (Attrappe ohne Bildschirm).
-    func run(_ session: RecordingSession, screen: NSScreen?, global: CGRect, isFull: Bool, countdown: Bool, showsWindows: Bool = true) {
+    func run(_ session: RecordingSession, screen: NSScreen?, global: CGRect, isFull: Bool, countdown: Bool, showsWindows: Bool = true,
+             area: RecordedArea? = nil) {
         guard phase == .idle else { return }
         guard !Self.lowOnSpace() else {
             onError("Zu wenig Speicherplatz", nil,
@@ -99,6 +121,7 @@ import SwiftUI
         }
         self.screen = screen
         self.showsWindows = showsWindows
+        recorded = area
         recorder = session
         // Ab hier belegt: Ein zweites ⌘⇧5 während des Starts legt keinen zweiten Recorder an.
         phase = .starting
@@ -150,6 +173,36 @@ import SwiftUI
             }
             if showsWindows { self.showControls(for: global, fullScreen: isFull) }
             StatusBarController.shared?.refreshRecordingState()
+            // Während Countdown und Start umgestellt?
+            self.screensChanged()
+        }
+    }
+
+    /// Auflösung oder Skalierung geändert (Spiel, Beamer, Systemeinstellungen): Ein Video vom ganzen Bildschirm folgt ihm.
+    /// Passt ein Bereich nicht mehr darauf, endet die Aufnahme und ist gespeichert. Ist der Bildschirm ganz weg, meldet
+    /// das der Stream (`streamFailed`).
+    private func screensChanged() {
+        guard phase == .recording, let area = recorded,
+              let now = NSScreen.screens.first(where: { $0.displayID == area.displayID }) else { return }
+        follow(now.frame)
+    }
+
+    private func follow(_ frame: CGRect) {
+        guard let area = recorded, let session = recorder else { return }
+        switch area.change(to: frame.size) {
+        case .none:
+            return
+        case .lost:
+            endEarly("Die Auflösung des Bildschirms hat sich geändert, der aufgenommene Bereich passt nicht mehr darauf.")
+        case .moved(let now):
+            recorded = now
+            Log.info("Auflösung während der Aufnahme geändert: \(area.screenSize) → \(frame.size)")
+            if now.rect != area.rect { Task { await session.follow(now.rect) } }
+            guard showsWindows else { return }
+            let global = now.global(on: frame)
+            if !now.isFull { showFrame(around: global) }
+            controlPanel?.orderOut(nil)
+            showControls(for: global, fullScreen: now.isFull)
         }
     }
 
@@ -287,6 +340,8 @@ import SwiftUI
     #if KNIPS_DEV
     /// Nur Selbsttest: Writer-Fehler der laufenden Attrappe auslösen.
     func debugWriterFailed(_ error: Error) { writerFailed(error, from: recorder) }
+    /// Nur Selbsttest: Der aufgenommene Bildschirm hat jetzt diese Größe.
+    func debugFollow(_ size: CGSize) { follow(CGRect(origin: .zero, size: size)) }
     #endif
 
     private func hideWindows() {
@@ -302,6 +357,7 @@ import SwiftUI
         ticker?.invalidate()
         ticker = nil
         recorder = nil
+        recorded = nil
         startDate = nil
         elapsed = 0
         frameWindow?.orderOut(nil)
@@ -353,6 +409,30 @@ import SwiftUI
         panel.contentView = host
         panel.orderFrontRegardless()
         controlPanel = panel
+    }
+}
+
+/// Aufgenommener Teil eines Bildschirms, in Punkten ab der oberen linken Ecke.
+struct RecordedArea: Equatable {
+    var displayID: CGDirectDisplayID
+    var screenSize: CGSize
+    var isFull: Bool
+    var rect: CGRect
+
+    enum Change: Equatable { case none, moved(RecordedArea), lost }
+
+    /// Der Bildschirm ist jetzt `size` groß.
+    func change(to size: CGSize) -> Change {
+        guard size != screenSize else { return .none }
+        var now = self
+        now.screenSize = size
+        if isFull { now.rect = CGRect(origin: .zero, size: size) }
+        return CGRect(origin: .zero, size: size).contains(now.rect) ? .moved(now) : .lost
+    }
+
+    /// In Cocoa-Koordinaten (global, Ursprung unten links); `frame`: Lage des Bildschirms.
+    func global(on frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX + rect.minX, y: frame.maxY - rect.maxY, width: rect.width, height: rect.height)
     }
 }
 

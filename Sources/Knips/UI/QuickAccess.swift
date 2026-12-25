@@ -78,12 +78,11 @@ import UniformTypeIdentifiers
             open: { item in Self.edit(item, tool: nil) },
             pin: { item in
                 Task {
-                    await CaptureStore.shared.waitUntilWritten(item.id)
-                    let item = CaptureStore.shared.current(item)
-                    if let img = ImageIOHelper.load(item.fileURL) { PinWindowController.pin(img, scale: item.displayScale) }
+                    guard let item = await CaptureStore.shared.onDisk(item), let img = ImageIOHelper.load(item.fileURL) else { return }
+                    PinWindowController.pin(img, scale: item.displayScale)
                 }
             },
-            reveal: { item in NSWorkspace.shared.activateFileViewerSelecting([CaptureStore.shared.current(item).fileURL]) },
+            reveal: { item in CaptureStore.shared.reveal(item) },
             copyText: { item in Self.copyText(of: item) },
             delete: { [weak self] item in
                 self?.dismiss(item.id)
@@ -98,8 +97,7 @@ import UniformTypeIdentifiers
     static func copyText(of item: CaptureItem) {
         Telemetry.count(.copyText)
         Task {
-            await CaptureStore.shared.waitUntilWritten(item.id)
-            let url = CaptureStore.shared.current(item).fileURL
+            guard let url = await CaptureStore.shared.onDisk(item)?.fileURL else { return }
             let text = await Task.detached(priority: .userInitiated) { () -> String in
                 guard let image = ImageIOHelper.load(url) else { return "" }
                 return TextLayout.plainText(TextLayout.lines(in: image))
@@ -118,7 +116,10 @@ import UniformTypeIdentifiers
         switch item.kind {
         case .image: EditorWindowController.show(item, tool: tool)
         case .video: VideoEditorWindowController.show(item)
-        case .gif: NSWorkspace.shared.open(item.fileURL)
+        case .gif:
+            Task {
+                if let item = await CaptureStore.shared.onDisk(item) { NSWorkspace.shared.open(item.fileURL) }
+            }
         }
     }
 
@@ -156,16 +157,22 @@ import UniformTypeIdentifiers
     }
 
     private func copy(_ item: CaptureItem) {
-        model.flash(item.id)
-        if item.kind == .image { Telemetry.count(.copyImage) }
         Task {
-            await CaptureStore.shared.waitUntilWritten(item.id)
-            let item = CaptureStore.shared.current(item)
-            switch item.kind {
-            case .image: Clipboard.copy(imageFile: item.fileURL, item: item.id)
-            case .video, .gif: Clipboard.copy(fileURL: item.fileURL)
-            }
+            if await Self.copyFile(of: item) { model.flash(item.id) }
         }
+    }
+
+    /// Fertige Fassung in die Zwischenablage: Bilder als Bild, Videos und GIFs als Datei. `false`: Die Datei fehlt.
+    static func copyFile(of item: CaptureItem) async -> Bool {
+        guard let item = await CaptureStore.shared.onDisk(item) else { return false }
+        switch item.kind {
+        case .image:
+            Telemetry.count(.copyImage)
+            Clipboard.copy(imageFile: item.fileURL, item: item.id)
+        case .video, .gif:
+            Clipboard.copy(fileURL: item.fileURL)
+        }
+        return true
     }
 
     private func scheduleAutoClose(_ id: UUID) {

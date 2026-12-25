@@ -9,7 +9,15 @@ import SwiftUI
     /// Zählt die Hinweise: Das Ende eines Ausblendens gilt nur, wenn seitdem kein neuer erschienen ist.
     private static var shown = 0
 
+    #if KNIPS_DEV
+    /// Nur Selbsttests: der letzte Hinweis, der erschienen wäre.
+    static var debugLast: String?
+    #endif
+
     static func show(_ text: String, symbol: String = "checkmark.circle.fill", on screen: NSScreen? = nil) {
+        #if KNIPS_DEV
+        debugLast = text
+        #endif
         // Selbsttests zeigen nie etwas auf dem Bildschirm (Bilder der Pille macht `--selftest chrome` offscreen).
         if CommandLine.arguments.dropFirst().first == "--selftest" { return }
         let screen = screen ?? NSScreen.withMouse

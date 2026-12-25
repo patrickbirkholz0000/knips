@@ -525,6 +525,35 @@ extension SelfTest {
         }
         print("  Volume fast voll: keine neue Aufnahme, eine laufende endet und ist gespeichert")
 
+        // Auflösung ändert sich mittendrin: Der ganze Bildschirm läuft weiter, ein Bereich nur, solange er noch passt.
+        let big = CGSize(width: 1728, height: 1117), small = CGSize(width: 1024, height: 665)
+        func record(_ session: FakeRecordingSession, _ rect: CGRect) async {
+            let area = RecordedArea(displayID: 0, screenSize: big, isFull: rect.size == big, rect: rect)
+            rc.run(session, screen: nil, global: rect, isFull: area.isFull, countdown: false, showsWindows: false, area: area)
+            _ = await until(5) { rc.phase == .recording }
+        }
+        let whole = FakeRecordingSession(sample: true)
+        await record(whole, CGRect(origin: .zero, size: big))
+        rc.debugFollow(small)
+        let follows = await until(2) { whole.followed == CGRect(origin: .zero, size: small) } && rc.phase == .recording
+        rc.stop(save: false)
+        _ = await until(2) { rc.phase == .idle }
+        let inside = FakeRecordingSession(sample: true)
+        await record(inside, CGRect(x: 100, y: 80, width: 701, height: 501))
+        rc.debugFollow(small)
+        rc.debugFollow(big)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let stays = rc.phase == .recording && inside.followed == nil
+        rc.stop(save: false)
+        _ = await until(2) { rc.phase == .idle }
+        let outside = FakeRecordingSession(sample: true)
+        let known = store.items.count
+        await record(outside, CGRect(x: 900, y: 80, width: 700, height: 500))
+        rc.debugFollow(small)
+        let lost = await until(5) { rc.phase == .idle } && store.items.count == known + 1 && errors.last == "Aufnahme vorzeitig beendet"
+        if !follows || !stays || !lost { problems.append("Auflösung geändert: Vollbild folgt \(follows), Bereich bleibt \(stays), verlorener Bereich gespeichert \(lost), Meldung \(errors)") }
+        print("  Auflösung geändert: Vollbild folgt \(follows), Bereich, der noch passt, läuft weiter \(stays), sonst gespeichert mit Meldung \(lost)")
+
         // Beenden während der Aufnahme: Stoppen und Speichern wird abgewartet.
         let quitting = FakeRecordingSession()
         run(quitting)
@@ -573,5 +602,8 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
 
     func cancel() async { cancelled = true }
     func abandon() async -> URL? { sample ? url : nil }
+    /// Teil des Bildschirms, dem die Aufnahme nach einem Wechsel der Auflösung folgen sollte.
+    private(set) var followed: CGRect?
+    func follow(_ sourceRect: CGRect) async { followed = sourceRect }
 }
 #endif

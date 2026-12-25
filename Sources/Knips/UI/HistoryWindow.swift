@@ -193,7 +193,7 @@ private struct HistoryCard: View {
                             action(item.kind == .image ? "eye.slash" : "scissors", item.kind == .image ? "Zensieren" : "Bearbeiten") {
                                 QuickAccessController.edit(item, tool: item.kind == .image ? .redact : nil)
                             }
-                            action("folder", "Im Finder zeigen") { NSWorkspace.shared.activateFileViewerSelecting([item.fileURL]) }
+                            action("folder", "Im Finder zeigen") { CaptureStore.shared.reveal(item) }
                             action("trash", "Löschen") { CaptureStore.shared.delete(item) }
                         }
                         Spacer()
@@ -242,12 +242,8 @@ private struct HistoryCard: View {
     }
 
     private func copy() {
-        if item.kind == .image { Telemetry.count(.copyImage) }
         Task {
-            await CaptureStore.shared.waitUntilWritten(item.id)
-            let item = CaptureStore.shared.current(item)
-            if item.kind == .image { Clipboard.copy(imageFile: item.fileURL, item: item.id) } else { Clipboard.copy(fileURL: item.fileURL) }
-            HUD.show("Kopiert")
+            if await QuickAccessController.copyFile(of: item) { HUD.show("Kopiert") }
         }
     }
 

@@ -356,7 +356,7 @@ struct VideoDocument: Codable, Equatable {
     }
 
     func importImage(at url: URL) throws -> CaptureItem {
-        guard let image = ImageIOHelper.load(url) else { throw StoreError.read }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = ImageIOHelper.upright(source) else { throw StoreError.read }
         let name = url.deletingPathExtension().lastPathComponent + " bearbeitet"
         return try addImage(image, scale: 1, name: name)
     }
@@ -486,6 +486,23 @@ struct VideoDocument: Codable, Equatable {
     /// Heutiger Stand: Karten und Editoren halten eine Kopie, und die Datei kann inzwischen woanders liegen (`divert`,
     /// `placeVideo`).
     func current(_ item: CaptureItem) -> CaptureItem { self.item(with: item.id) ?? item }
+
+    /// Der Eintrag, sobald seine Datei fertig geschrieben ist. `nil`: Die Datei wurde verschoben oder gelöscht. Knips sagt
+    /// das, statt „Kopiert“ zu melden oder nichts zu tun.
+    func onDisk(_ item: CaptureItem) async -> CaptureItem? {
+        await waitUntilWritten(item.id)
+        let item = current(item)
+        if FileManager.default.fileExists(atPath: item.fileURL.path) { return item }
+        HUD.show("Die Datei ist nicht mehr da – verschoben oder gelöscht", symbol: "exclamationmark.triangle.fill")
+        return nil
+    }
+
+    func reveal(_ item: CaptureItem) {
+        Task {
+            guard let item = await onDisk(item) else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([item.fileURL])
+        }
+    }
 
     /// Platzbedarf der Originale in Bytes.
     func storageSize() -> Int64 {

@@ -11,7 +11,7 @@ import Vision
 @MainActor enum SelfTest {
     static func run(_ args: [String]) -> Int32 {
         guard args.count >= 2 else {
-            print("Aufruf: --selftest render|detect|ui|selection|settings|links|telemetry|update|video|safety|robust|capture|record <ordner>")
+            print("Aufruf: --selftest render|detect|ui|selection|settings|links|telemetry|update|video|safety|robust|import|capture|record <ordner>")
             return 2
         }
         setvbuf(stdout, nil, _IOLBF, 0)   // Zeile für Zeile, auch in eine Datei — nach einem Absturz fehlt sonst alles
@@ -82,6 +82,9 @@ import Vision
             case "stitch": try stitch(out)
             case "ocr-bench": try ocrBench(out)
             case "robust": try robust(out)
+            case "import":
+                NSApp.setActivationPolicy(.accessory)
+                try runAsync { try await importing(out) }
             case "safety":
                 NSApp.setActivationPolicy(.accessory)
                 try runAsync { try await safety(out) }

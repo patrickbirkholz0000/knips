@@ -6,9 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use anyhow::Result;
-use knips_core::imageops;
 use knips_core::model::ImageFormat;
-use knips_core::RgbaImage;
+use knips_core::{dpi, imageops, RgbaImage};
 use knips_platform::monitors;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -38,12 +37,13 @@ impl Pins {
     pub fn pin(&self, image: Arc<RgbaImage>, scale: f64) -> Result<()> {
         let n = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let path: PathBuf = paths::temp_dir().join(format!("pin-{n}.png"));
-        std::fs::write(&path, imageops::encode(&image, ImageFormat::Png)?)?;
+        let scale = scale.max(0.1);
+        std::fs::write(&path, dpi::with_scale(imageops::encode(&image, ImageFormat::Png)?, scale))?;
         let info = PinInfo {
             path: path.to_string_lossy().into_owned(),
             pixel_width: image.width(),
             pixel_height: image.height(),
-            scale: scale.max(0.1),
+            scale,
         };
         self.pins.lock().insert(n, info.clone());
         let m = monitors::at_cursor();
@@ -66,6 +66,14 @@ impl Pins {
         Ok(())
     }
 
+    /// Bildschirm abgesteckt oder kleiner geworden: Pins zurückholen, die sonst niemand mehr sieht.
+    pub fn screens_changed(&self) {
+        let numbers: Vec<u32> = self.pins.lock().keys().copied().collect();
+        for window in numbers.iter().filter_map(|n| wm::get(&knips().app, &format!("pin-{n}"))) {
+            wm::pull_in(&window);
+        }
+    }
+
     /// Bilddateien der offenen Pins (das Aufräumen lässt sie stehen).
     pub fn paths(&self) -> Vec<PathBuf> {
         self.pins.lock().values().map(|p| PathBuf::from(&p.path)).collect()
@@ -80,7 +88,7 @@ impl Pins {
         let Some(info) = self.info(n) else { return false };
         if let Ok(data) = std::fs::read(&info.path) {
             if let Ok(image) = imageops::decode(&data) {
-                let promise = ImagePromise::encoded(image, data, ImageFormat::Png);
+                let promise = ImagePromise::encoded(image, data, ImageFormat::Png, info.scale);
                 match knips_platform::clipboard::set_image(Arc::new(promise)) {
                     Ok(()) => {
                         knips().hud.show("Kopiert", "check");

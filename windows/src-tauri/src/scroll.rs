@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use knips_core::geometry::IRect;
 use knips_core::links::CaptureSource;
@@ -20,6 +20,9 @@ use crate::wm;
 
 pub const PANEL: &str = "scroll-controls";
 const PANEL_SIZE: (f64, f64) = (380.0, 48.0);
+/// So lange darf der Bildschirm hintereinander kein Bild liefern (Rückfrage von Windows mit abgedunkeltem Bildschirm,
+/// Sperrbildschirm), dann endet die Aufnahme mit dem, was da ist.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +41,8 @@ struct Inner {
     sections: usize,
     height: u32,
     scale: f64,
+    /// Aufgenommener Bildschirm, wie er beim Start war (`screens_changed`).
+    monitor: Option<Monitor>,
     frame: Option<FrameWindow>,
     stop: Option<Arc<AtomicBool>>,
 }
@@ -97,6 +102,7 @@ impl Scroll {
             inner.sections = 0;
             inner.height = 0;
             inner.scale = monitor.scale;
+            inner.monitor = Some(monitor.clone());
             inner.stop = Some(stop.clone());
             inner.frame = FrameWindow::show(global, FrameColor::Scroll).ok();
             session
@@ -117,8 +123,26 @@ impl Scroll {
                     return;
                 }
             };
+            let mut failing: Option<Instant> = None;
             while !stop.load(Ordering::SeqCst) {
-                if let Ok(image) = capturer.grab() {
+                let image = match capturer.grab() {
+                    Ok(image) => {
+                        failing = None;
+                        Some(image)
+                    }
+                    Err(err) if failing.get_or_insert_with(Instant::now).elapsed() < PATIENCE => {
+                        log::debug!("Scroll-Aufnahme: {err:#}");
+                        None
+                    }
+                    Err(err) => {
+                        log::warn!("Scroll-Aufnahme beendet, seit {} s kein Bild: {err:#}", PATIENCE.as_secs());
+                        let k = knips();
+                        k.scroll.finish(true);
+                        k.hud.show("Scroll-Aufnahme beendet – der Bildschirm ließ sich nicht mehr aufnehmen", "error");
+                        return;
+                    }
+                };
+                if let Some(image) = image {
                     // Vergleichen und Anhängen (bei 4K-Bereichen ~0,1 s pro Bild) ohne die Sperre lange zu halten:
                     // Der Stitcher ist solange bei diesem Thread.
                     let Some(taken) = shared.lock().session.take(session) else { return };
@@ -180,6 +204,20 @@ impl Scroll {
         if let Some((stitcher, target)) = done {
             save(stitcher, target);
         }
+    }
+
+    /// Bildschirm abgesteckt oder anders eingestellt: Der Bereich stimmt nicht mehr — mit dem beenden, was da ist.
+    pub fn screens_changed(&self) {
+        let before = {
+            let inner = self.inner.lock();
+            inner.monitor.clone().filter(|_| inner.session.is_active())
+        };
+        let Some(before) = before else { return };
+        if knips_platform::monitors::current(&before).is_some_and(|m| m.rect == before.rect && m.scale == before.scale) {
+            return;
+        }
+        self.finish(true);
+        knips().hud.show("Bildschirme geändert – Scroll-Aufnahme beendet", "error");
     }
 
     fn show_controls(&self, monitor: &Monitor, area: IRect) {

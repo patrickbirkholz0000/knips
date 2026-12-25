@@ -1,21 +1,28 @@
 //! Abmelden, Neustart und Herunterfahren: Windows fragt jedes Programm (`WM_QUERYENDSESSION`) und beendet es kurz
 //! danach. Ein eigener Thread mit einem unsichtbaren Fenster nimmt die Frage an — so läuft der Haupt-Thread weiter, und
-//! offene Editoren können in dieser Zeit noch speichern.
+//! offene Editoren können in dieser Zeit noch speichern. Dasselbe Fenster erfährt, wenn sich die Bildschirme ändern.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::OnceLock;
 
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW, TranslateMessage, ENDSESSION_CRITICAL, MSG, WINDOW_EX_STYLE,
-    WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, RegisterClassW, SetTimer, TranslateMessage, ENDSESSION_CRITICAL, MSG,
+    SPI_SETWORKAREA, WINDOW_EX_STYLE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 /// `Some(Grund)`: Knips ist noch nicht so weit; Windows zeigt den Grund und lässt den Nutzer entscheiden.
 type OnEnd = Box<dyn Fn() -> Option<String> + Send>;
+
+/// Bildschirme oder Taskleiste haben sich geändert (`watch_screens`).
+static ON_SCREENS: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+/// Beim An- und Abstecken meldet Windows mehrere Änderungen kurz nacheinander: erst reagieren, wenn Ruhe ist.
+const SETTLE_MS: u32 = 400;
+const SETTLE_TIMER: usize = 1;
 
 thread_local! {
     static ON_END: RefCell<Option<OnEnd>> = const { RefCell::new(None) };
@@ -58,9 +65,34 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 }
             }
         }
-        // SAFETY: Standardbehandlung mit unveränderten Parametern.
-        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        WM_TIMER if wp.0 == SETTLE_TIMER => {
+            // SAFETY: eigener Zeitgeber dieses Fensters.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), SETTLE_TIMER);
+            }
+            if let Some(changed) = ON_SCREENS.get() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(changed));
+            }
+            LRESULT(0)
+        }
+        _ => {
+            // Auflösung, An- und Abstecken, Skalierung; Taskleiste verschoben oder eingeblendet.
+            let work_area = msg == WM_SETTINGCHANGE && wp.0 as u32 == SPI_SETWORKAREA.0;
+            if work_area || msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED {
+                // SAFETY: eigenes Fenster; ein laufender Zeitgeber beginnt von vorn.
+                unsafe { SetTimer(Some(hwnd), SETTLE_TIMER, SETTLE_MS, None) };
+            }
+            // SAFETY: Standardbehandlung mit unveränderten Parametern.
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
     }
+}
+
+/// Ruft `on_change` auf, wenn sich Bildschirme, Auflösung, Skalierung oder der Arbeitsbereich (Taskleiste) geändert
+/// haben, einmal je Umbau. Braucht das Fenster von `watch_end`; die Funktion läuft in dessen Thread und darf ihn nicht
+/// aufhalten.
+pub fn watch_screens(on_change: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_SCREENS.set(Box::new(on_change));
 }
 
 /// Ruft `on_end` auf, wenn Windows die Sitzung beenden will (eigener Thread). Die Funktion speichert, was offen ist, und

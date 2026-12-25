@@ -73,6 +73,9 @@ export default function Cards(_: { params: string[]; query: URLSearchParams }) {
     flashTimer.current = window.setTimeout(() => setFlashed((f) => (f === id ? null : f)), 1100);
   };
 
+  // „Kopiert“ erst, wenn es in der Zwischenablage liegt. Scheitert es, sagt Rust in der Einblendung, warum.
+  const copy = (id: string) => void api.itemCopy(id).then(() => flash(id), () => undefined);
+
   if (total === 0) return null;
   const stop = (fn: () => void) => (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -86,6 +89,7 @@ export default function Cards(_: { params: string[]; query: URLSearchParams }) {
           <div className={"card-anim" + (leaving ? " leaving" : "")}>
             <div
               className="card-wrap"
+              data-card={item.id}
               onMouseEnter={() => hover(item.id)}
               onMouseLeave={() => hover(null)}
               onClick={() => api.itemOpen(item.id)}
@@ -105,7 +109,7 @@ export default function Cards(_: { params: string[]; query: URLSearchParams }) {
                 )}
                 <div className="card-hover">
                   <div className="pills">
-                    <button className="card-pill primary" onClick={stop(() => { api.itemCopy(item.id); flash(item.id); })}>
+                    <button className="card-pill primary" onClick={stop(() => copy(item.id))}>
                       <Copy size={14} strokeWidth={2.2} /> Kopieren
                     </button>
                     {/* Bilder und Videos öffnen im Editor, GIFs in der Standard-App. */}

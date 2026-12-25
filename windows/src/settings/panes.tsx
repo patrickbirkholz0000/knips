@@ -291,8 +291,8 @@ export function Recording({ boot: { settings: s, hotkeyLabels, hevcAvailable, me
         title="Video"
         footer={
           hevcAvailable
-            ? "Gemessen am Vollbild je 4 Sekunden: Retina-H.264 2,2 MB · 1×-H.264 1,2 MB · 1×-HEVC 0,9 MB. HEVC spielt nicht jeder PC ab."
-            : "Gemessen am Vollbild je 4 Sekunden: Retina-H.264 2,2 MB · 1×-H.264 1,2 MB. HEVC gibt es mit der „HEVC-Videoerweiterung“ aus dem Microsoft Store."
+            ? "Gemessen am Vollbild je 4 Sekunden bei 200 %: Bildschirmgröße 1,2 MB, volle Auflösung 2,2 MB, HEVC in Bildschirmgröße 0,9 MB. HEVC spielt nicht jeder PC ab."
+            : "Gemessen am Vollbild je 4 Sekunden bei 200 %: Bildschirmgröße 1,2 MB, volle Auflösung 2,2 MB. HEVC gibt es mit der „HEVC-Videoerweiterung“ aus dem Microsoft Store."
         }
       >
         <Row title="Größe">
@@ -301,7 +301,7 @@ export function Recording({ boot: { settings: s, hotkeyLabels, hevcAvailable, me
             value={s.recordingAtScreenSize}
             options={[
               [true, "Bildschirmgröße (1×)"],
-              [false, "Volle Auflösung (2×)"],
+              [false, "Volle Auflösung"],
             ]}
             onChange={(v) => set({ recordingAtScreenSize: v })}
           />

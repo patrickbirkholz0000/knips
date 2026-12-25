@@ -2,6 +2,7 @@
 //! (`cargo test -p knips-core`). Die Windows-Teile stehen in `crates/platform`.
 
 pub mod cards;
+pub mod dpi;
 pub mod format;
 pub mod geometry;
 pub mod gifenc;

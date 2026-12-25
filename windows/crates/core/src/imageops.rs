@@ -7,7 +7,8 @@
 use anyhow::{anyhow, Result};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::{ExtendedColorType, ImageEncoder};
+use image::metadata::Orientation;
+use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
 
 use crate::geometry::IRect;
 use crate::model::ImageFormat;
@@ -238,14 +239,30 @@ fn encode_with(img: &RgbaImage, format: ImageFormat, compression: CompressionTyp
     Ok(out)
 }
 
-/// PNG/JPEG/GIF (erstes Bild)/BMP-Bytes → RGBA.
+/// PNG/JPEG/GIF (erstes Bild)/BMP/WebP-Bytes → RGBA, aufrecht: Kameras und Handys legen Fotos oft quer ab und
+/// vermerken nur, wie sie gehören (EXIF).
 pub fn decode(bytes: &[u8]) -> Result<RgbaImage> {
-    let img = image::load_from_memory(bytes).map_err(|e| anyhow!("Bild nicht lesbar: {e}"))?;
-    Ok(img.to_rgba8())
+    let read = || -> image::ImageResult<DynamicImage> {
+        let mut decoder = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?.into_decoder()?;
+        let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        let mut img = DynamicImage::from_decoder(decoder)?;
+        img.apply_orientation(orientation);
+        Ok(img)
+    };
+    Ok(read().map_err(|e| anyhow!("Bild nicht lesbar: {e}"))?.into_rgba8())
 }
 
 pub fn load(path: &std::path::Path) -> Result<RgbaImage> {
     decode(&std::fs::read(path)?)
+}
+
+/// Bilddateien, die sich mit „Bild öffnen“ und „Anpinnen“ öffnen lassen. HEIC und AVIF kann Windows erst mit einer
+/// Erweiterung aus dem Microsoft Store — fehlt sie, sagt es die Meldung.
+pub const IMAGE_EXTENSIONS: [&str; 12] = ["png", "jpg", "jpeg", "jfif", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif"];
+
+/// Bilddatei nach der Endung?
+pub fn is_image_file(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// Ausschnitt in Pixeln; auf das Bild begrenzt. `None`, wenn nichts übrig bleibt.
@@ -505,6 +522,40 @@ mod tests {
     #[test]
     fn decode_rejects_garbage() {
         assert!(decode(b"kein bild").is_err());
+    }
+
+    /// Foto vom Handy: quer gespeichert, mit dem Vermerk „um 90° drehen“ — geöffnet steht es aufrecht.
+    #[test]
+    fn decode_turns_photos_upright() {
+        // Links rot, rechts blau; nach der Drehung im Uhrzeigersinn: oben rot, unten blau.
+        let wide = RgbaImage::from_fn(96, 48, |x, _| if x < 48 { Rgba([220, 20, 20, 255]) } else { Rgba([20, 20, 220, 255]) });
+        let plain = encode(&wide, ImageFormat::Jpeg).unwrap();
+        assert_eq!(decode(&plain).unwrap().dimensions(), (96, 48));
+        let mut turned = plain[..2].to_vec();
+        turned.extend_from_slice(&exif_orientation(6));
+        turned.extend_from_slice(&plain[2..]);
+        let img = decode(&turned).unwrap();
+        assert_eq!(img.dimensions(), (48, 96));
+        let (top, bottom) = (img.get_pixel(24, 10), img.get_pixel(24, 86));
+        assert!(top[0] > 180 && top[2] < 60 && bottom[2] > 180 && bottom[0] < 60, "oben {top:?}, unten {bottom:?}");
+    }
+
+    /// EXIF-Abschnitt (APP1) nur mit der Ausrichtung.
+    fn exif_orientation(value: u8) -> Vec<u8> {
+        let mut body = b"Exif\0\0MM\0*\0\0\0\x08\0\x01".to_vec();
+        body.extend_from_slice(&[0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, value, 0, 0, 0, 0, 0, 0]);
+        let mut out = vec![0xFF, 0xE1];
+        out.extend_from_slice(&(body.len() as u16 + 2).to_be_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn decode_reads_webp() {
+        let img = gradient(60, 40);
+        let mut data = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut data).write_image(img.as_raw(), 60, 40, ExtendedColorType::Rgba8).unwrap();
+        assert_eq!(decode(&data).unwrap(), img);
     }
 
     #[test]

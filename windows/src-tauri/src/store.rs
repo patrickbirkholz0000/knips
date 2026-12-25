@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use chrono::{DateTime, Local};
 use knips_core::imageops;
 use knips_core::model::{CaptureItem, CaptureKind, Id, ImageDocument, ImageFormat, VideoDocument};
@@ -393,7 +393,7 @@ impl Store {
     }
 
     pub fn import_image(self: &Arc<Self>, path: &Path) -> Result<CaptureItem> {
-        let image = imageops::load(path).context("Die Datei konnte nicht gelesen werden.")?;
+        let image = knips_platform::images::load(path)?;
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Bild".into());
         self.add_image(image, 1.0, None, Some(format!("{stem} bearbeitet")))
     }

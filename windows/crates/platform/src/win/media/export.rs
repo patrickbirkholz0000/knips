@@ -83,6 +83,7 @@ fn pump_audio(
 /// Zensurfelder können mitten in einem langen, unveränderten Quellbild beginnen oder sich bewegen,
 /// das gelingt nur, wenn jedes Ausgabebild seine eigene Zeit bekommt. Bildschirmaufnahmen haben
 /// variable Bildrate — stehende Quellbilder werden zeitgenau wiederholt (`frame_at`).
+/// `Some(Grund)`: geschrieben, aber ohne den Ton der Quelle.
 pub fn export_mp4(
     src: &Path,
     dst: &Path,
@@ -90,7 +91,7 @@ pub fn export_mp4(
     scale: f64,
     progress: &mut dyn FnMut(f64),
     cancel: &AtomicBool,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let _com = enter()?;
     let r = export_mp4_inner(src, dst, doc, scale, progress, cancel);
     if r.is_err() {
@@ -106,7 +107,7 @@ fn export_mp4_inner(
     scale: f64,
     progress: &mut dyn FnMut(f64),
     cancel: &AtomicBool,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let info: VideoInfo = probe(src)?;
     let start = doc.trim_start.unwrap_or(0.0).clamp(0.0, info.duration.max(0.0));
     let end = doc.trim_end.unwrap_or(info.duration).clamp(start, info.duration.max(start));
@@ -117,6 +118,7 @@ fn export_mp4_inner(
 
     let mut frames = FrameReader::open(src, None)?;
     let mut audio = if info.has_audio { AudioReader::open(src) } else { None };
+    let mut without_sound = (info.has_audio && audio.is_none()).then_some("Windows konnte die Tonspur der Aufnahme nicht lesen.");
     if let Some(a) = &audio {
         a.seek(pure::secs_to_ticks(start))?;
     }
@@ -126,6 +128,7 @@ fn export_mp4_inner(
     let created = Mp4Writer::create_with_fallback(dst, &spec, audio.as_ref().map(|a| &a.pcm))?;
     if audio.is_some() && !created.audio {
         audio = None;
+        without_sound = Some("Windows konnte die Tonspur nicht schreiben (AAC-Encoder fehlt).");
     }
     let writer = created.writer;
 
@@ -167,7 +170,7 @@ fn export_mp4_inner(
     }
     writer.finalize()?;
     progress(1.0);
-    Ok(())
+    Ok(without_sound.map(str::to_string))
 }
 
 /// GIF mit `fps` Bildern pro Sekunde, Breite ≤ `width`. Liefert die Bildgröße.

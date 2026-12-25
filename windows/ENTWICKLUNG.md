@@ -85,7 +85,8 @@ Alle zusammen: `scripts/selftest.ps1` (macht die CI). Nur einige in der CI, ohne
 | Test | prüft |
 |---|---|
 | `detect` | Texterkennung + Auto-Zensur am Testbild (E-Mail, IBAN, Telefon, Schlüssel); dazu ein hohes (1×6) und ein breites (4×1) Bild aus Kopien des Testbilds: jede Kopie muss alle vier Arten liefern, keine doppelten Funde (Kacheln statt Verkleinern, `detect-hoch/breit-funde.png`) |
-| `output` | Ausgabe „Automatisch“ (Schrift und Flächen bei 200 % und 150 % in voller Auflösung mit Farbtabelle, Foto bei 200 % → Bildschirmgröße und bei 150 % unverändert, 100 % verlustfrei, Eintrag nachgezogen, Original verlustfrei) sowie „Bildschirmgröße“ und „Volle Auflösung“; PNG/JPEG, Editor-Speichern, „Text kopieren“ (Karte und Editor: Texterkennung auf dem gerenderten Bild) ohne Zensiertes und ohne Weggeschnittenes; Speichern in eine blockierte Datei meldet einen Fehler und lässt sie unverändert |
+| `output` | Ausgabe „Automatisch“ (Schrift und Flächen bei 200 % und 150 % in voller Auflösung mit Farbtabelle, Foto bei 200 % → Bildschirmgröße und bei 150 % unverändert, 100 % verlustfrei, Eintrag nachgezogen, Original verlustfrei) sowie „Bildschirmgröße“ und „Volle Auflösung“; PNG/JPEG, Editor-Speichern, „Text kopieren“ (Karte und Editor: Texterkennung auf dem gerenderten Bild) ohne Zensiertes und ohne Weggeschnittenes; Speichern in eine blockierte Datei meldet einen Fehler und lässt sie unverändert; die Auflösung steht in der Datei (200 % → 2,0, 150 % → 1,5, in Bildschirmgröße und bei 100 % nichts) |
+| `import` | Fremde Bilder öffnen: PNG, JPEG, WebP, GIF, BMP und TIFF, hochkant fotografierte JPEG (EXIF) stehen aufrecht; HEIC und AVIF öffnen sich oder die Meldung nennt die fehlende Erweiterung; kaputte Dateien melden einen Fehler und hinterlassen keinen Eintrag |
 | `selection` | Auswahl-Overlay offscreen (Bereich, Fenstermodus, Aufnahme, Text, Scroll, kleine Auswahl) und Aufnahmerahmen (`render_frame_offscreen`: Video Aufnahme-Rot, Scroll Königsblau hell); Pixelprüfung der Farben aus `overlay/brand.rs` (einzige Stelle für Overlay-Farben in Rust, Werte wie `tokens.css`) |
 | `capture` | echte Standbilder aller Monitore, Fensterliste, Fensteraufnahme, Bereichsaufnahme (nur Maße) |
 | `record [s]` | echte Bildschirmaufnahme mit kreisender Maus, Dauer und Größe; Export der Aufnahme ≥ 24 fps (Datei wird gelöscht) |
@@ -95,7 +96,9 @@ Alle zusammen: `scripts/selftest.ps1` (macht die CI). Nur einige in der CI, ohne
 | `hotkeys` | Kürzel über RegisterHotKey und Tastatur-Hook mit simulierten Tastendrücken (auch Druck, Win-Kombination, einzelne Tasten Pos1 und F8); ein Loslassen, das den Hook nie erreicht hat, blockiert das Kürzel nicht (nach 2,5 s zählt der nächste Druck wieder, eine eben gemeldete Taste bleibt Wiederholung); hat ein anderes Programm das Kürzel (`hotkeys::occupy`), übernimmt der Hook Strg+Alt+F10, Ende bleibt nicht registriert und löst nichts aus, wieder frei löst es aus; Tastennamen und AltGr-Erkennung auf dem deutschen und US-Layout (`probe_layout` lädt sie kurz) |
 | `hotkeyrecord` | Kürzel ändern wie ein Nutzer: Einstellungen → Tastaturkürzel, Knopf anklicken (im Fenster und einmal mit simulierter Maus), Tasten per `SendInput` als fremde Eingabe (nicht `OWN_INJECT`). Nur „A“, Umschalt+A, Pos1, Strg+Umschalt+K/L, Umschalt+F7 und Entf: Ereignis `hotkey-recorded`, Einstellung, Anzeige, das neue Kürzel löst aus, das alte nicht mehr; einzelne Tasten zum Tippen mit Hinweis „… wirkt jetzt überall“ (`data-hotkey-note`), Kombinationen und F-Tasten ohne; Pos1 kommt in der Seite im Vordergrund nicht an, eine freie Taste schon; Ende, das ein anderes Programm hat (`hotkeys::occupy`), steht als „Von einer anderen App belegt“ da, wieder frei löst es aus; ein Zeichen per Unicode-Eingabe (VK_PACKET, keine Taste) → `invalid` mit Rückmeldung unter dem Kürzel, die Aufnahme läuft weiter; Esc bricht ab, Rücktaste entfernt, zweiter Klick beendet; Fokus weg oder Fenster zu beendet die Aufnahme; Druck (Hook-Kürzel) löst aus, während die Einstellungen vorn sind. Jede Taste mit Zahl der Hook-Aufrufe im Log. Ausführen ist durch eine Liste ersetzt, nimmt nie auf. Bilder `kuerzel-*.png` (auch dunkel) |
 | `overlay` | das echte Auswahl-Overlay mit simulierter Maus/Tastatur: Ziehen, Umschalt-Quadrat, Esc, Eingabe, Leertaste + Fensterklick; per Link geöffnet zählen Eingabe und Ziehen erst nach der Schutzzeit, eine beim Erscheinen schon gehaltene Eingabetaste nimmt nichts auf — nur auf Rechnern ohne Nutzer (CI) |
-| `clipboard` | echte Zwischenablage: Bild verzögert anbieten (PNG/JPEG) und zurücklesen; privates Kopieren (nach der Aufnahme) vom Verlauf/Cloud ausgeschlossen und trotzdem einfügbar; die neue Fassung einer Aufnahme ersetzt ihr Bild (bleibt privat), Inhalt eines anderen Programms und späterer eigener Text bleiben unberührt; `flush` liefert angekündigte Bilder vor dem Beenden aus — nur für die CI |
+| `clipboard` | echte Zwischenablage: Bild verzögert anbieten (PNG/JPEG) und zurücklesen; privates Kopieren (nach der Aufnahme) vom Verlauf/Cloud ausgeschlossen und trotzdem einfügbar; die neue Fassung einer Aufnahme ersetzt ihr Bild (bleibt privat), Inhalt eines anderen Programms und späterer eigener Text bleiben unberührt; `flush` liefert angekündigte Bilder vor dem Beenden aus; die Auflösung kommt mit: im eigenen Bild, für ein fremdes Programm (PowerShell liest 144 dpi) und aus einem fremden PNG bzw. einer Bilddatei — nur für die CI |
+| `cards` | Karten mit der echten Maus: die Fläche öffnet, jeder Knopf tut nur das Seine, in beiden Spalten; fehlt die Datei, sagt Knips das statt „Kopiert“; Kopieren aus dem Verlauf; „Alle schließen“ — nur für die CI |
+| `screens` | Wechsel der Auflösung und der Skalierung bei laufendem Knips (stellt den Bildschirm um und danach zurück): Karten rücken nach, ein Pin kommt zurück, ein offenes Overlay bricht ab, ein Scroll-Screenshot ist gespeichert, „Letzter Bereich“ sagt, wenn es ihn nicht mehr gibt; Vollbild-Aufnahme läuft weiter, eine Bereichs-Aufnahme endet mit Meldung und ist gespeichert; ein 701 × 501 großer Bereich ist im Video Punkt für Punkt der Bildschirm; bei 150 % und 125 % Karten, Klicks, Editor, Aufnahme und Video. Bilder `karten-*.png`, `editor-150.png`, `menu-150.png` — nur für die CI |
 | `telemetry` | Nutzungsstatistik gegen einen lokalen Server (127.0.0.1): in Sandbox/CI aus, ohne Zustimmung nichts, Zustimmung → Ereignisse → Senden (Nutzlast, Erlaubt-Liste, Deckel 10000) → Zähler zurückgesetzt, Fehler behält Zähler, Widerruf löscht Kennung + Zähler; Nutzlast als `telemetry-payload.json` |
 | `render` | Renderer der Oberfläche — gleiche Dokumente wie `SelfTest.render` auf dem Mac (Vergleich: `tests/vergleich/mac-render-*.png`) |
 | `ui` | alle Fenster mit Beispieldaten, je ein Bild, auch `einwilligung.png`, `link-rueckfrage.png` und Allgemein/Datenschutz/Über Knips nach unten gescrollt (`…-unten.png`); Einstellungen (alle 9 Bereiche, Start mit Bereit-Check), Einwilligung, Link-Rückfrage und Verlauf zusätzlich dunkel (`…-dunkel.png`), je Fenster `data-theme` passend zur Einstellung; danach keine der gezeigten Aufnahmen im WebView2-Profil (`EBWebView`), Diagnose mit einem Fenster ohne InPrivate. Maßstab ist `../docs/design.md`; Mac-Vergleichsbilder liefern die Selbsttests der Mac-App |
@@ -106,8 +109,8 @@ Alle zusammen: `scripts/selftest.ps1` (macht die CI). Nur einige in der CI, ohne
 | `sharing` | Knips-Fenster in Bildschirmübertragungen (Ausschluss wie in der echten App): Einstellungen, Karte, Menü, Pin für andere Apps sichtbar, Einblendung und Leisten ausgeschlossen; ein Bildschirmbild (wie Discord/OBS) zeigt die Einstellungen; Wartezeit des Ausschlusses gemessen; eigenes Standbild ohne Knips-Fenster, dabei auf dem Bildschirm unverändert; Schalter „In Bildschirmübertragungen verbergen“ über die Oberfläche (an: alle Fenster sofort aus, auch neue; aus: wieder sichtbar); verborgenes Menü und verborgene Leisten liegen nach einem Standbild bzw. ohne Ausschluss nicht im Bild; Videoaufnahme bis zum Countdown: Karten weg, Menü zu, Fenster aus dem Video, danach zurück. Bilder `einstellungen-datenschutz-uebertragung.png`, `sharing-*.png` (Bildschirmbilder) |
 | `update` | automatische Aktualisierung gegen einen lokalen Feed (127.0.0.1, Testkanal), installiert nichts: Regeln (ohne Testkanal nie, Weitergabe nur HTTPS), gleiche/ältere Version → nichts, veränderte Datei, fremder Schlüssel, Version passt nicht zur Signatur → verworfen, richtig signiert → geladen und bereit (Zwischenspeicher), kein zweiter Download, automatisch höchstens einmal am Tag und nie mit ausgeschalteter Einstellung, „Jetzt suchen“ über Thread und Knopf, Installieren gesperrt bei Aufnahme/Scroll/Speichern/offenen Editoren (Knöpfe in Menü und Einstellungen nennen den Grund), Zwischenspeicher nach Neustart (verändert → verworfen). Bilder `einstellungen-about-update[-dunkel].png`, `menu-update.png`. Echte Installation: `scripts/update-test.ps1` (siehe „Automatische Aktualisierung“) |
 | `storage` | Umzug aus dem Installationsordner (bis 1.0.0) an den Ort der App-Kennung, Zwischendateien (Start: alles, regelmäßig: nur Altes, Pins bleiben), Video-Vorschaubilder gehen mit Löschen/„Originale löschen“, Ablauf nach der Frist (geöffnete bleiben), Papierkorb-Erkennung (lokal ja, `\\localhost\C$` nein); in der CI der Druck-Tasten-Vermerk in `HKCU\Software\Knips` |
-| `safety` | Es geht nichts verloren (ohne Fenster, läuft auch in der Attrappe): Ablageordner weg → `Bilder\Knips` mit Hinweis, beide weg → Aufnahme bleibt in Knips unter ihrem Namen, wird einmal erklärt, verfällt nicht und kommt von selbst in den Ordner, sobald er wieder da ist (die zensierte Fassung, nicht das Original); Ordner verschwindet vor dem Speichern im Editor; Absturz mittendrin (Eintrag ohne Datei, Original ohne oder mit zerrissenem Eintrag, halb gelöscht, abgelaufen, schon bearbeitet → bleibt unberührt); Löschen, während die Datei noch ausweicht; unlesbare Einstellungen. Unter Windows dazu Videos, Ablage auf einem zweiten Laufwerk, eine Datei, die ein anderes Programm festhält (Fehler, alte Fassung bleibt; kurz festgehalten → klappt trotzdem) und die Videogrößen, die der H.264-Encoder annehmen muss |
-| `quit` | Beenden und Herunterfahren (echte Fenster und Maus, beendet nicht wirklich: `quit::TEST_LEFT`): Bild-Editor mit frischem Zensurbalken speichert und schließt sich, Video-Editor fragt (Abbrechen → Knips läuft weiter, Speichern, Verwerfen), laufende Aufnahme und Scroll-Screenshot werden abgeschlossen, festgehaltene Datei → Meldung, Knips und Editor bleiben offen; dasselbe über `WM_QUERYENDSESSION` (`session::test::query`) mit Zeiten und Grund; Abschluss im letzten Moment und Rettung beim nächsten Start; Platte fast voll vor und während einer Aufnahme. Bild `beenden-rueckfrage-video.png` |
+| `safety` | Es geht nichts verloren (ohne Fenster, läuft auch in der Attrappe): Ablageordner weg → `Bilder\Knips` mit Hinweis, beide weg → Aufnahme bleibt in Knips unter ihrem Namen, wird einmal erklärt, verfällt nicht und kommt von selbst in den Ordner, sobald er wieder da ist (die zensierte Fassung, nicht das Original); Ordner verschwindet vor dem Speichern im Editor; Absturz mittendrin (Eintrag ohne Datei, Original ohne oder mit zerrissenem Eintrag, halb gelöscht, abgelaufen, schon bearbeitet → bleibt unberührt); Löschen, während die Datei noch ausweicht; unlesbare Einstellungen. Unter Windows dazu Videos, Ablage auf einem zweiten Laufwerk, eine Datei, die ein anderes Programm festhält (Fehler, alte Fassung bleibt; kurz festgehalten → klappt trotzdem) und die Videogrößen, die der H.264-Encoder annehmen muss, auch von sehr kleinen Bereichen |
+| `quit` | Beenden und Herunterfahren (echte Fenster und Maus, beendet nicht wirklich: `quit::TEST_LEFT`): Bild-Editor mit frischem Zensurbalken speichert und schließt sich, Video-Editor fragt (Abbrechen → Knips läuft weiter, Speichern, Verwerfen), laufende Aufnahme und Scroll-Screenshot werden abgeschlossen, festgehaltene Datei → Meldung, Knips und Editor bleiben offen; dasselbe über `WM_QUERYENDSESSION` (`session::test::query`) mit Zeiten und Grund; Abschluss im letzten Moment und Rettung beim nächsten Start; Platte fast voll vor und während einer Aufnahme; kleine Bereiche (zu schmale lehnt Knips ab, 400 × 20 wird ein Video). Bild `beenden-rueckfrage-video.png` |
 
 Aktualisierung von Ende zu Ende: `scripts/update-test.ps1` (nur CI, installiert wirklich; Schritt „Aktualisierung
 (Ende zu Ende)“ in `windows.yml`, einzeln mit `-f selbsttests=update`).
@@ -289,13 +292,35 @@ HTTPS, keine HTTP-Ausnahme, Installer passiv, Schlüssel im Minisign-Format). Re
 ## Bildschirmaufnahme: Grenzen und Fehler
 
 - **Größe:** H.264 nimmt höchstens 4096 × 2304 Pixel an (Level 5.2), HEVC 4096 an der langen Kante. `knips_core::videosize::fit`
-  verkleinert größere Bereiche gleichmäßig, wie auf dem Mac.
+  verkleinert größere Bereiche gleichmäßig, wie auf dem Mac. Unter 48 Pixeln je Kante lehnt der H.264-Encoder von Windows ab
+  (0xC00D36B4, in der CI gemessen): Flache Bereiche werden deshalb vergrößert, bis die kurze Kante 48 Pixel hat. Ist der
+  Bereich dafür zu schmal (lange Kante über dem 85-Fachen der kurzen), sagt Knips „Bereich zu schmal für ein Video“.
+- **Ungerade Maße:** Videos haben gerade Kanten. Aus 701 × 501 Pixeln nimmt Knips 700 × 500 auf (`VideoSize::source`), sonst
+  würde das ganze Bild um ein Pixel gestaucht und jede Schrift weich. Beim Verkleinern (150 % → Bildschirmgröße) zählt jedes
+  Quellpixel mit seinem Anteil (`pure::scale_rows`).
+- **Auflösung ändert sich mittendrin** (Spiel, Beamer, Dock): Eine Vollbild-Aufnahme läuft weiter, das neue Bild kommt
+  mittig auf Schwarz, falls das Seitenverhältnis anders ist. Passt ein aufgenommener Bereich nicht mehr auf den Bildschirm,
+  endet die Aufnahme mit Meldung und ist gespeichert.
+- **Export ohne Ton:** Kann der Export den Ton des Originals nicht lesen oder schreiben, meldet Knips „Video ohne Ton
+  gespeichert“ mit dem Grund. Früher war das Video einfach stumm.
 - **Platte fast voll:** Unter 300 MB beginnt keine Aufnahme, eine laufende endet von selbst und ist gespeichert. Endet eine
   Aufnahme ohne Zutun (Bildschirm abgesteckt, Encoder-Fehler, Platte), sagt eine Meldung, warum.
 - **Encoder kommt nicht mit:** Der Sink Writer sammelt unbegrenzt, was der Encoder nicht schafft; bei 4K wären das Gigabytes.
   Ab einem Rückstau (`pure::max_backlog`) lässt der Recorder deshalb Bilder aus, der Export wartet.
 - **Unterbrochen:** Eine Aufnahme ohne Abschluss (Absturz, Stromausfall) ist unter Windows nicht lesbar. Sie bleibt nicht
   als Rest liegen; abgeschlossene, aber noch nicht abgelegte holt der nächste Start.
+
+## Bildschirme kommen und gehen
+
+Auflösung, Skalierung, Dock und Beamer ändern sich bei laufendem Knips. `session::watch_screens` meldet das
+(`WM_DISPLAYCHANGE`, `WM_DPICHANGED`, `WM_SETTINGCHANGE`; 400 ms Ruhe abwarten), `app::screens_changed` richtet alles neu aus:
+
+- Karten kommen wieder an ihre Ecke. Pins und die Scroll-Leiste, die außerhalb lägen, rücken auf den nächsten Bildschirm
+  (`IRect::pulled_in`, `wm::pull_in`).
+- Ein offenes Auswahl-Overlay bricht ab, denn sein Standbild passt nicht mehr.
+- „Letzter Bereich“ gilt nur, solange der ganze Bereich noch auf einen Bildschirm passt. Sonst sagt Knips das und öffnet die
+  Auswahl.
+- Bekommt ein Scroll-Screenshot 3 s lang kein Bild mehr (Bildschirm weg, gesperrt), speichert er, was er hat, mit Hinweis.
 
 ## Kürzel (Windows-Standard)
 
@@ -363,6 +388,14 @@ Wie auf dem Mac: Ablage `Bilder\Knips` (immer die gerenderte, zensierte Fassung)
 - Einstellungen bis 1.0.2 (`exportAtScreenSize`): ausgeschaltet → „Volle Auflösung“, sonst „Automatisch“
   (`Settings::migrate_export_size`).
 
+**Auflösung in Datei und Zwischenablage** (`knips_core::dpi`): Bei 125 % und mehr steht die Skalierung in der Datei (PNG `pHYs`,
+JPEG JFIF) und im Bild der Zwischenablage (`biXPelsPerMeter`), wie auf dem Mac. Word, Outlook und Paint zeigen das Bild dann so
+groß wie auf dem Bildschirm, „Anpinnen“ ebenso. In Bildschirmgröße und bei 100 % steht nichts darin.
+
+**Fremde Bilder** (`Store::import_image`): PNG, JPEG, WebP, GIF, BMP und TIFF liest das Rust-Paket `image`, alles andere
+(HEIC, AVIF, JPEG XR) die Bildfunktionen von Windows (`knips_platform::images`). Fehlt dafür eine Erweiterung aus dem Microsoft Store,
+nennt die Meldung sie. Hochkant fotografierte Bilder werden aufrecht gestellt (EXIF).
+
 Die Datei im Ablageordner wird dichter gepackt als Original und Vorschaubild (`imageops::encode_compact`,
 `ImagePromise::compact`): gleiche Pixel, rund 30 % kleiner (gemessen 13.11.2026 an 40 Aufnahmen: 54,6 → 38,0 MB),
 dafür im Schnitt 0,14 s statt 0,01 s im Hintergrund.
@@ -389,6 +422,8 @@ Bis 1.0.0 lagen die Originale im Installationsordner und die Einstellungen in `%
   nicht, „Originale löschen“ verschont sie, und sobald ein Ordner wieder erreichbar ist, legt `place_kept` sie dort ab
   (beim Start, nach der nächsten geglückten Aufnahme, nach einem Ordnerwechsel). Knips weicht nur aus, wenn der ganze Ordner
   fehlt. Lässt sich bloß die Datei nicht ersetzen, bleibt es ein Fehler, sonst läge dort unbemerkt die alte Fassung.
+- **Datei verschoben oder gelöscht:** Karte, Verlauf und Editor sagen „Die Datei ist nicht mehr da – verschoben oder gelöscht“,
+  statt „Kopiert“ zu melden oder nichts zu tun (`commands::on_disk`).
 - **Absturz mittendrin:** Zuerst kommt das Original samt Eintrag auf die Platte, dann die Datei im Ablageordner. Der Start
   holt nach, was fehlt (`Store::recover`): Eintrag ohne Datei, Original ohne lesbaren Eintrag. War die Aufnahme schon
   bearbeitet, bleibt das Original in Knips, denn es ist unzensiert. Löschen legt vorher den Vermerk `geloescht` an, damit
@@ -478,6 +513,8 @@ Proxy- und Firmennetze.
 
 CI 25.12.2026 (Links, Zwischenablage, Warten auf die Zensur wie auf dem Mac): alle 22 Selbsttests grün. Rückfrage ohne
 Schalter, Absender, Quelle „Link“, Text erst nach Rückfrage; die zensierte Fassung ersetzt das Original in der Zwischenablage.
+CI 25.12.2026 (Beenden, Herunterfahren, Rettung): 23 von 24 Selbsttests grün, `quit` auf Anhieb. `safety` fand, dass der
+H.264-Encoder von Windows Videos unter 48 Pixeln je Kante ablehnt: Aufnahmen flacher Bereiche begannen nie (behoben).
 
 ## Windows-Ausgaben und ältere Versionen
 

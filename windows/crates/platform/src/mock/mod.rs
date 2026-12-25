@@ -16,6 +16,11 @@ pub mod monitors {
         }]
     }
 
+    /// Derselbe Bildschirm, wie er jetzt ist (Auflösung, Skalierung, Lage). `None`: Es gibt ihn nicht mehr.
+    pub fn current(before: &Monitor) -> Option<Monitor> {
+        list().into_iter().find(|m| m.id == before.id || m.name == before.name)
+    }
+
     /// Monitor unter einem globalen Punkt (sonst der primäre).
     pub fn at_point(x: i32, y: i32) -> Monitor {
         list().into_iter().find(|m| m.rect.contains(x, y)).unwrap_or_else(primary)
@@ -290,6 +295,8 @@ pub mod clipboard {
         /// Kodierte Daten im Format `format()`.
         fn encoded(&self) -> Option<Vec<u8>>;
         fn image(&self) -> Option<Arc<RgbaImage>>;
+        /// Pixel je Punkt: So groß ist das Bild gemeint (2 = Bildschirm mit 200 %).
+        fn scale(&self) -> f64;
     }
 
     /// Sofort zurück; PNG, DIBV5 (und JFIF bei JPEG) werden erst bei Anfrage erzeugt (verzögertes Rendern,
@@ -343,15 +350,39 @@ pub mod clipboard {
         Ok(())
     }
 
-    /// Bild aus der Zwischenablage: PNG, sonst DIB(V5), sonst erste Bilddatei aus CF_HDROP.
-    pub fn get_image() -> Option<RgbaImage> {
+    /// Bild aus der Zwischenablage: PNG, sonst DIB(V5), sonst erste Bilddatei aus CF_HDROP. Dazu die Pixel je
+    /// Punkt, wenn sie bekannt sind: bei eigenen Bildern immer, bei fremden aus der Auflösung in den Daten
+    /// (`knips_core::dpi`).
+    pub fn get_image() -> Option<(RgbaImage, Option<f64>)> {
         let provider = CONTENT.lock().image.as_ref().map(|(p, _, _)| p.clone())?;
-        provider.image().map(|image| image.as_ref().clone())
+        provider.image().map(|image| (image.as_ref().clone(), Some(provider.scale())))
     }
 
     /// Selbsttests: Zwischenablage nie anfassen.
     pub fn set_disabled(disabled: bool) {
         CONTENT.lock().disabled = disabled;
+    }
+}
+
+pub mod images {
+    use std::path::Path;
+
+    use anyhow::Result;
+    use knips_core::RgbaImage;
+
+    /// Bilddatei öffnen, aufrecht und in sRGB.
+    pub fn load(path: &Path) -> Result<RgbaImage> {
+        knips_core::imageops::load(path)
+    }
+
+    /// Bilddaten lesen: erst Windows, sonst die eigenen Leser (PNG, JPEG, GIF, BMP, WebP).
+    pub fn decode(data: &[u8]) -> Result<RgbaImage> {
+        knips_core::imageops::decode(data)
+    }
+
+    /// Selbsttest: ein TIFF, wie es andere Programme schreiben (die eigenen Leser können keins).
+    pub fn encode_tiff(image: &RgbaImage) -> Result<Vec<u8>> {
+        anyhow::bail!("TIFF ({}×{}) gibt es nur unter Windows", image.width(), image.height())
     }
 }
 
@@ -693,7 +724,8 @@ Screenshots funktionieren auch ohne.";
         }
     }
 
-    /// Zensiertes, gekürztes MP4 (H.264; HEVC-Quellen bleiben HEVC). Ton wird mitgenommen.
+    /// Zensiertes, gekürztes MP4 (H.264; HEVC-Quellen bleiben HEVC). Ton wird mitgenommen. `Some(Grund)`: geschrieben,
+    /// aber ohne den Ton der Quelle.
     pub fn export_mp4(
         src: &Path,
         dst: &Path,
@@ -701,7 +733,7 @@ Screenshots funktionieren auch ohne.";
         scale: f64,
         progress: &mut dyn FnMut(f64),
         cancel: &AtomicBool,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let _ = (src, dst, doc, scale, progress, cancel);
         bail!("Video nur unter Windows")
     }
@@ -802,8 +834,37 @@ pub mod testinput {
     }
 }
 
+pub mod testdisplay {
+    //! Auflösung und Skalierung des Hauptbildschirms ändern (nur Selbsttests unter Windows).
+
+    use anyhow::{bail, Result};
+
+    /// Auflösungen, die der Hauptbildschirm beherrscht, nach Fläche.
+    pub fn resolutions() -> Vec<(i32, i32)> {
+        vec![]
+    }
+    pub fn set_resolution((w, h): (i32, i32)) -> Result<()> {
+        bail!("Auflösung {w}×{h} gibt es nur unter Windows")
+    }
+    pub fn restore() {}
+    /// Skalierungen in Prozent, die der Hauptbildschirm bei dieser Auflösung zulässt.
+    pub fn scales() -> Result<Vec<u32>> {
+        Ok(vec![])
+    }
+    pub fn set_scale(percent: u32) -> Result<()> {
+        bail!("Skalierung {percent} % gibt es nur unter Windows")
+    }
+}
+
 pub mod session {
-    //! Abmelden, Neustart und Herunterfahren.
+    //! Abmelden, Neustart und Herunterfahren; Änderungen an den Bildschirmen.
+
+    /// Ruft `on_change` auf, wenn sich Bildschirme, Auflösung, Skalierung oder der Arbeitsbereich (Taskleiste) geändert
+    /// haben, einmal je Umbau. Braucht das Fenster von `watch_end`; die Funktion läuft in dessen Thread und darf ihn
+    /// nicht aufhalten.
+    pub fn watch_screens(on_change: impl Fn() + Send + Sync + 'static) {
+        let _ = on_change;
+    }
 
     /// Ruft `on_end` auf, wenn Windows die Sitzung beenden will (eigener Thread). Die Funktion speichert, was offen ist,
     /// und darf dafür höchstens etwa 4 s brauchen. `Some(Grund)` hält das Herunterfahren auf.

@@ -39,7 +39,8 @@ use crate::settings::SettingsStore;
 use crate::store::Store;
 use crate::wm;
 
-const WINDOW_TESTS: [&str; 10] = ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit"];
+const WINDOW_TESTS: [&str; 12] =
+    ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit", "cards", "screens"];
 
 /// Kindprozess von `links`: Knips mit `knips://pin` als einzigem Argument gestartet. Nach dem Start (und
 /// einer Pause, in der eine verspätete zweite Meldung ankäme) muss genau ein Aufruf angekommen sein.
@@ -130,6 +131,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "hotkeys" => hotkeys_test(),
         "overlay" => overlay_test(),
         "clipboard" => clipboard_test(),
+        "import" => import(&out),
         "telemetry" => telemetry_test(&out),
         "storage" => storage(&out),
         "safety" => crate::selftest_safety::safety(&out),
@@ -341,6 +343,8 @@ fn output_automatic(settings: &Arc<SettingsStore>, store: &Arc<Store>, image: &R
     };
     // Farbtyp im Kopf der PNG-Datei: 2 = RGB, 3 = Farbtabelle, 6 = RGBA.
     let color_type = |path: &Path| std::fs::read(path).ok().and_then(|d| d.get(25).copied()).unwrap_or(0);
+    // Auflösung in der Datei: So groß fügen Word und Outlook das Bild ein. Bei 100 % steht nichts darin.
+    let meant = |path: &Path| std::fs::read(path).ok().and_then(|d| knips_core::dpi::scale_in(&d));
     // Wie ein Foto: Verläufe in allen Farben mit Rauschen — mit 256 Farben nicht darstellbar.
     let photo = {
         let (w, h) = (1200u32, 800u32);
@@ -363,7 +367,7 @@ fn output_automatic(settings: &Arc<SettingsStore>, store: &Arc<Store>, image: &R
     let (item, file) = add(image, 2.0)?;
     let saved = imageops::load(&file)?;
     check(
-        color_type(&file) == 3 && saved.dimensions() == image.dimensions() && item.pixel_width == image.width() && item.output_scale == Some(2.0),
+        color_type(&file) == 3 && saved.dimensions() == image.dimensions() && item.pixel_width == image.width() && item.output_scale == Some(2.0) && meant(&file) == Some(2.0),
         format!("Schrift und Flächen bei 200 %: {} mit Farbtabelle (Farbtyp {}), Eintrag {}×{}, Faktor {:?}", describe(&file), color_type(&file), item.pixel_width, item.pixel_height, item.output_scale),
     );
     let original = store.original_path(&item);
@@ -374,32 +378,37 @@ fn output_automatic(settings: &Arc<SettingsStore>, store: &Arc<Store>, image: &R
     let (item, file) = add(&photo, 2.0)?;
     let saved = imageops::load(&file)?;
     check(
-        color_type(&file) == 2 && saved.dimensions() == (600, 400) && (item.pixel_width, item.pixel_height) == (600, 400) && item.output_scale == Some(1.0),
+        color_type(&file) == 2 && saved.dimensions() == (600, 400) && (item.pixel_width, item.pixel_height) == (600, 400) && item.output_scale == Some(1.0) && meant(&file).is_none(),
         format!("Foto bei 200 %: Rückfall auf {} (Farbtyp {}), Eintrag {}×{}, Faktor {:?}", describe(&file), color_type(&file), item.pixel_width, item.pixel_height, item.output_scale),
     );
     // Foto bei 150 %: volle Auflösung in allen Farben — nie um einen krummen Faktor umrechnen.
     let (item, file) = add(&photo, 1.5)?;
     let saved = imageops::load(&file)?;
     check(
-        color_type(&file) == 2 && saved.dimensions() == (1200, 800) && saved.as_raw() == photo.as_raw() && item.output_scale == Some(1.5),
+        color_type(&file) == 2 && saved.dimensions() == (1200, 800) && saved.as_raw() == photo.as_raw() && item.output_scale == Some(1.5) && meant(&file) == Some(1.5),
         format!("Foto bei 150 %: unverändert {} (Farbtyp {}), Faktor {:?}", describe(&file), color_type(&file), item.output_scale),
     );
     // Oberfläche bei 150 %: volle Auflösung mit Farbtabelle.
     let (item, file) = add(image, 1.5)?;
-    check(color_type(&file) == 3 && imageops::load(&file)?.dimensions() == image.dimensions() && item.output_scale == Some(1.5), format!("Schrift und Flächen bei 150 %: {} mit Farbtabelle", describe(&file)));
+    check(color_type(&file) == 3 && imageops::load(&file)?.dimensions() == image.dimensions() && item.output_scale == Some(1.5) && meant(&file) == Some(1.5), format!("Schrift und Flächen bei 150 %: {} mit Farbtabelle", describe(&file)));
     // 100 %: nichts zu gewinnen, verlustfrei wie bisher.
     let (_, file) = add(image, 1.0)?;
-    check(color_type(&file) == 2 && imageops::load(&file)?.as_raw() == image.as_raw(), "100 %: verlustfrei, unverändert".into());
+    check(color_type(&file) == 2 && imageops::load(&file)?.as_raw() == image.as_raw() && meant(&file).is_none(), "100 %: verlustfrei, unverändert".into());
+    // JPEG trägt die Auflösung genauso.
+    settings.update(|s| s.image_format = ImageFormat::Jpeg);
+    let (_, file) = add(image, 1.5)?;
+    settings.update(|s| s.image_format = ImageFormat::Png);
+    check(meant(&file) == Some(1.5), format!("JPEG bei 150 %: {}, Auflösung {:?}", describe(&file), meant(&file)));
 
     // Ausdrücklich gewählt: Bildschirmgröße und volle Auflösung wie bisher.
     settings.update(|s| s.export_size = ExportSize::Screen);
     let (item, file) = add(image, 2.0)?;
     let screen_bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-    check(color_type(&file) == 2 && imageops::load(&file)?.dimensions() == (1400, 880) && item.output_scale == Some(1.0), format!("„Bildschirmgröße“: {}", describe(&file)));
+    check(color_type(&file) == 2 && imageops::load(&file)?.dimensions() == (1400, 880) && item.output_scale == Some(1.0) && meant(&file).is_none(), format!("„Bildschirmgröße“: {}", describe(&file)));
     settings.update(|s| s.export_size = ExportSize::Full);
     let (_, file) = add(image, 2.0)?;
     let full_bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-    check(color_type(&file) == 2 && imageops::load(&file)?.as_raw() == image.as_raw(), format!("„Volle Auflösung“: {}", describe(&file)));
+    check(color_type(&file) == 2 && imageops::load(&file)?.as_raw() == image.as_raw() && meant(&file) == Some(2.0), format!("„Volle Auflösung“: {}", describe(&file)));
     settings.update(|s| s.export_size = ExportSize::Auto);
     println!("  Größen: Automatisch {} KB · Bildschirmgröße {} KB · volle Auflösung verlustfrei {} KB", auto_bytes / 1024, screen_bytes / 1024, full_bytes / 1024);
     check(auto_bytes < full_bytes, "Automatisch ist kleiner als die volle Auflösung verlustfrei".into());
@@ -558,6 +567,8 @@ fn storage(out: &Path) -> Result<()> {
     // 1. Umzug: Einstellungen aus %APPDATA%\Knips, Originale aus %LOCALAPPDATA%\Knips\items
     //    (= Installationsordner bis 1.0.0) an den Ort der App-Kennung.
     let (old_config, old_data) = crate::paths::legacy_dirs();
+    // Rest eines früheren Laufs im selben Ordner: Vorhandene Einstellungen ersetzt der Umzug nie.
+    let _ = std::fs::remove_file(crate::paths::config_dir().join("settings.json"));
     let old_id = uuid::Uuid::new_v4();
     let old_item_dir = old_data.join("items").join(old_id.to_string());
     std::fs::create_dir_all(&old_item_dir)?;
@@ -1127,7 +1138,7 @@ fn clipboard_test() -> Result<()> {
         let img = sample::sample_image(800, 500, 1.0);
         clipboard::set_image(Arc::new(crate::promise::ImagePromise::of(img.clone(), format)))?;
         std::thread::sleep(Duration::from_millis(300));
-        match clipboard::get_image() {
+        match clipboard::get_image().map(|(image, _)| image) {
             Some(back) if (back.width(), back.height()) == (800, 500) => {
                 let (a, b) = (img.get_pixel(400, 300).0, back.get_pixel(400, 300).0);
                 let diff: i32 = (0..3).map(|i| (a[i] as i32 - b[i] as i32).abs()).sum();
@@ -1147,7 +1158,8 @@ fn clipboard_test() -> Result<()> {
     clipboard::set_item_image("aufnahme-1", promise(&img), true)?;
     std::thread::sleep(Duration::from_millis(200));
     let private = clipboard::is_private();
-    let pasted = clipboard::get_image().map(|b| (b.width(), b.height()));
+    let pasted_image = || clipboard::get_image().map(|(image, _)| image);
+    let pasted = pasted_image().map(|b| (b.width(), b.height()));
     println!("   privat kopiert: vom Verlauf ausgeschlossen = {private}, einfügbar = {pasted:?}");
     if !private || pasted != Some((640, 400)) {
         failures.push(format!("privates Kopieren: ausgeschlossen {private}, eingefügt {pasted:?}"));
@@ -1161,12 +1173,12 @@ fn clipboard_test() -> Result<()> {
     }
     let black = |i: &Option<RgbaImage>| i.as_ref().is_some_and(|i| (i.width(), i.height()) == (640, 400) && i.get_pixel(250, 150).0[..3].iter().all(|v| *v < 8));
     let replaced = clipboard::replace_image("aufnahme-1", promise(&censored))?;
-    let back = clipboard::get_image();
+    let back = pasted_image();
     println!("   Aufnahme ersetzt: {replaced}, zensierte Fassung einfügbar = {}, weiter privat = {}", black(&back), clipboard::is_private());
     if !replaced || !black(&back) || !clipboard::is_private() {
         failures.push("Ersetzen durch die zensierte Fassung".into());
     }
-    if clipboard::replace_image("aufnahme-2", promise(&img))? || !black(&clipboard::get_image()) {
+    if clipboard::replace_image("aufnahme-2", promise(&img))? || !black(&pasted_image()) {
         failures.push("eine andere Aufnahme ersetzt den Inhalt".into());
     }
     // Inzwischen etwas anderes kopiert (hier: Text aus Knips selbst, dann aus einem fremden Programm) → bleibt.
@@ -1189,15 +1201,143 @@ fn clipboard_test() -> Result<()> {
     }
     // Beim Beenden: Die Bilddaten müssen fertig in der Zwischenablage liegen, sonst wäre das Bild mit Knips weg.
     clipboard::flush();
-    if clipboard::get_image().map(|b| (b.width(), b.height())) != Some((320, 200)) {
+    if pasted_image().map(|b| (b.width(), b.height())) != Some((320, 200)) {
         failures.push("Bild nach dem Beenden nicht mehr einfügbar".into());
     }
+    // Größe, in der das Bild gemeint ist: Fremde Programme sehen sie (Word fügt es so groß ein wie auf dem Bildschirm),
+    // und Knips liest sie aus fremden Bildern und Dateien.
+    let picture = sample::sample_image(600, 400, 1.5);
+    let mut settings = knips_core::settings::Settings::default();
+    settings.image_format = ImageFormat::Png;
+    let output = crate::promise::output_promise(&settings, 1.5, ImageFormat::Png, move || Some(picture));
+    clipboard::set_image(Arc::new(output))?;
+    let own = clipboard::get_image().and_then(|(_, scale)| scale);
+    let seen = powershell(
+        "$s = [Windows.Forms.Clipboard]::GetDataObject().GetData('PNG'); $i = [Drawing.Image]::FromStream($s); \
+         '{0} {1} {2:N0}' -f $i.Width, $i.Height, $i.HorizontalResolution",
+    );
+    println!("   Bild mit 150 %: Knips liest {own:?}, ein fremdes Programm „{}“", seen.as_deref().unwrap_or("nichts"));
+    if own != Some(1.5) || seen.as_deref() != Some("600 400 144") {
+        failures.push(format!("Auflösung in der Zwischenablage: {own:?}, {seen:?}"));
+    }
+    let file = std::env::temp_dir().join("knips-fremdes-bild.png");
+    let data = imageops::encode(&sample::sample_image(500, 300, 2.0), ImageFormat::Png)?;
+    std::fs::write(&file, knips_core::dpi::with_scale(data, 2.0))?;
+    let foreign = powershell(&format!(
+        "$m = New-Object IO.MemoryStream(,[IO.File]::ReadAllBytes('{}')); $d = New-Object Windows.Forms.DataObject; \
+         $d.SetData('PNG', $false, $m); [Windows.Forms.Clipboard]::SetDataObject($d, $true); 'ok'",
+        file.display()
+    ));
+    let pasted = clipboard::get_image().map(|(i, scale)| (i.width(), i.height(), scale));
+    clipboard::set_files(std::slice::from_ref(&file))?;
+    let from_file = clipboard::get_image().map(|(i, scale)| (i.width(), i.height(), scale));
+    println!("   fremdes Bild mit 200 %: eingefügt {pasted:?}, als Datei {from_file:?}");
+    if foreign.as_deref() != Some("ok") || pasted != Some((500, 300, Some(2.0))) || from_file != Some((500, 300, Some(2.0))) {
+        failures.push(format!("fremdes Bild: {foreign:?} {pasted:?} {from_file:?}"));
+    }
+    let _ = std::fs::remove_file(&file);
     clipboard::set_files(&[std::env::temp_dir()])?;
     clipboard::set_disabled(true);
     if !failures.is_empty() {
         bail!(failures.join("; "));
     }
     Ok(())
+}
+
+/// Ein fremdes Programm mit .NET-Zwischenablage: Ausgabe des Skripts.
+fn powershell(script: &str) -> Option<String> {
+    let script = format!("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; {script}");
+    let out = std::process::Command::new("powershell").args(["-NoProfile", "-STA", "-Command", &script]).output().ok()?;
+    if !out.status.success() {
+        println!("   PowerShell: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+// ------------------------------------------------------------------ import
+
+/// „Bild öffnen“: gängige Formate, Fotos aufrecht, TIFF über Windows, verständliche Meldung bei allem anderen.
+fn import(out: &Path) -> Result<()> {
+    use image::{DynamicImage, ImageFormat as Fmt, Rgba};
+    use knips_platform::images;
+    let store = Arc::new(Store::new(Arc::new(SettingsStore::load())));
+    let mut failures = vec![];
+    let mut check = |ok: bool, name: String| {
+        println!("   {} {name}", if ok { "✓" } else { "FALSCH" });
+        if !ok {
+            failures.push(name);
+        }
+    };
+    // Oben links rot, oben rechts grün, unten links blau, unten rechts weiß: So fällt jede Drehung auf.
+    let colors = [[220, 30, 30], [30, 200, 30], [30, 30, 220], [240, 240, 240]];
+    let upright = RgbaImage::from_fn(160, 100, |x, y| {
+        let c = colors[(x >= 80) as usize + 2 * (y >= 50) as usize];
+        Rgba([c[0], c[1], c[2], 255])
+    });
+    let right = |img: &RgbaImage| {
+        let (w, h) = img.dimensions();
+        (w, h) == (160, 100)
+            && [(40, 25), (120, 25), (40, 75), (120, 75)].iter().zip(colors).all(|(&(x, y), c)| {
+                let p = img.get_pixel(x, y).0;
+                (0..3).all(|i| (p[i] as i32 - c[i] as i32).abs() < 12)
+            })
+    };
+    let folder = out.join("dateien");
+    std::fs::create_dir_all(&folder)?;
+    let mut files: Vec<(String, Vec<u8>)> = vec![];
+    for (ext, format) in [("png", Fmt::Png), ("jpg", Fmt::Jpeg), ("webp", Fmt::WebP), ("gif", Fmt::Gif), ("bmp", Fmt::Bmp)] {
+        let mut data = std::io::Cursor::new(vec![]);
+        let img = DynamicImage::ImageRgba8(upright.clone());
+        let img = if format == Fmt::Jpeg { DynamicImage::ImageRgb8(img.to_rgb8()) } else { img };
+        img.write_to(&mut data, format)?;
+        files.push((format!("bild.{ext}"), data.into_inner()));
+    }
+    // Hochkant gehaltenes Handy: Die Pixel liegen gedreht in der Datei, EXIF 6 sagt „um 90° nach rechts drehen“.
+    let mut turned = std::io::Cursor::new(vec![]);
+    DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(image::imageops::rotate270(&upright)).to_rgb8()).write_to(&mut turned, Fmt::Jpeg)?;
+    files.push(("foto gedreht.jpg".into(), with_orientation(turned.into_inner(), 6)));
+    match images::encode_tiff(&upright) {
+        Ok(data) => files.push(("bild.tiff".into(), data)),
+        Err(err) => println!("   (TIFF übersprungen: {err:#})"),
+    }
+    for (name, data) in &files {
+        let path = folder.join(name);
+        std::fs::write(&path, data)?;
+        let result = store.import_image(&path).and_then(|item| {
+            store.wait_until_written(item.id);
+            let item = store.item(item.id).context("Eintrag")?;
+            Ok((imageops::load(&store.original_path(&item))?, item))
+        });
+        match result {
+            Ok((img, item)) => check(right(&img) && item.title().contains("bearbeitet"), format!("{name}: {}×{}, „{}“", img.width(), img.height(), item.title())),
+            Err(err) => check(false, format!("{name}: {err:#}")),
+        }
+    }
+    // Was sich nicht öffnen lässt: sagen, woran es liegt. Es entsteht kein Eintrag.
+    let before = store.items().len();
+    for (name, want) in [("kaputt.png", "kein Bild"), ("foto.heic", "HEIF-Bilderweiterungen"), ("foto.avif", "AV1 Video Extension")] {
+        let path = folder.join(name);
+        std::fs::write(&path, b"kein Bild, nur Text")?;
+        let said = store.import_image(&path).err().map(|e| format!("{e:#}")).unwrap_or_default();
+        check(said.contains(want) || (!knips_platform::IS_REAL && !said.is_empty()), format!("{name}: „{said}“"));
+    }
+    check(store.items().len() == before, "ohne Eintrag im Verlauf".into());
+    if !failures.is_empty() {
+        bail!(failures.join("; "));
+    }
+    Ok(())
+}
+
+/// JPEG mit EXIF-Angabe zur Lage (Abschnitt APP1 gleich hinter dem Dateianfang).
+fn with_orientation(jpeg: Vec<u8>, orientation: u8) -> Vec<u8> {
+    let mut exif = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
+    exif.extend([orientation, 0, 0, 0, 0, 0, 0]);
+    let mut out = jpeg[..2].to_vec();
+    out.extend([0xFF, 0xE1]);
+    out.extend(((exif.len() + 2) as u16).to_be_bytes());
+    out.extend(exif);
+    out.extend(&jpeg[2..]);
+    out
 }
 
 // ------------------------------------------------------------------ telemetry
@@ -1654,6 +1794,8 @@ pub fn after_setup(app: &AppHandle) {
             "hotkeyrecord" => crate::selftest_hotkeys::hotkey_record(&app, &out),
             "update" => crate::selftest_update::update(&app, &out),
             "quit" => crate::selftest_safety::quit(&app, &out),
+            "cards" => crate::selftest_screens::cards(&app, &out),
+            "screens" => crate::selftest_screens::screens(&app, &out),
             "startlink" => start_link_result(),
             _ => Ok(()),
         };

@@ -83,7 +83,7 @@ pub fn export_mp4(
     scale: f64,
     progress: &mut dyn FnMut(f64),
     cancel: &AtomicBool,
-) -> Result<()> {
+) -> Result<Option<String>> {
     export::export_mp4(src, dst, doc, scale, progress, cancel)
 }
 

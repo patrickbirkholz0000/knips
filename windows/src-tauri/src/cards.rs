@@ -111,6 +111,31 @@ impl Cards {
         self.hide();
     }
 
+    /// Bildschirme oder Taskleiste haben sich geändert: Karten neu verankern. Gibt es ihren Bildschirm nicht mehr,
+    /// ziehen sie auf den mit der Maus um. Was auf einem kleineren nicht mehr passt, fällt weg, die ältesten zuerst.
+    pub fn screens_changed(&self) {
+        let (size, hit) = {
+            let mut inner = self.inner.lock();
+            let Some(before) = inner.monitor.take() else { return };
+            let monitor = monitors::current(&before).unwrap_or_else(monitors::at_cursor);
+            let (w, h) = monitor.work_points();
+            let (rows, columns) = cards::grid(w, h);
+            inner.rows = rows;
+            inner.monitor = Some(monitor);
+            while inner.cards.len() > rows * columns {
+                let old = inner.cards.remove(0);
+                inner.timers.remove(&old.id);
+            }
+            if inner.cards.is_empty() {
+                return;
+            }
+            (inner.size, inner.hit.clone())
+        };
+        // Gleich an die neue Stelle; ändert sich das Raster, meldet die Seite danach ihre neue Größe.
+        self.layout(size.0, size.1, hit);
+        self.publish();
+    }
+
     fn hide(&self) {
         self.inner.lock().visible = false;
         if let Some(w) = wm::get(&knips().app, LABEL) {

@@ -4,10 +4,9 @@
 
 use std::sync::Arc;
 
-use knips_core::imageops;
 use knips_core::model::ImageFormat;
 use knips_core::settings::Settings;
-use knips_core::RgbaImage;
+use knips_core::{dpi, imageops, RgbaImage};
 use knips_platform::clipboard::ImageProvider;
 use parking_lot::{Condvar, Mutex};
 
@@ -16,6 +15,14 @@ struct State {
     done: bool,
     image: Option<Arc<RgbaImage>>,
     data: Option<Arc<Vec<u8>>>,
+    scale: f64,
+}
+
+/// Fertiges Bild mit seinen kodierten Daten; `scale`: Pixel je Punkt.
+pub struct Rendered {
+    pub image: RgbaImage,
+    pub data: Option<Vec<u8>>,
+    pub scale: f64,
 }
 
 #[derive(Clone)]
@@ -31,43 +38,40 @@ pub struct ImagePromise {
 impl ImagePromise {
     /// Rendert (z. B. verkleinert) und kodiert anschließend — im Hintergrund.
     pub fn new(format: ImageFormat, render: impl FnOnce() -> Option<RgbaImage> + Send + 'static) -> Self {
-        Self::spawn(format, false, render)
-    }
-
-    /// Wie `new`, PNG aber dichter gepackt (`imageops::encode_compact`) — für die Datei im Ablageordner.
-    pub fn compact(format: ImageFormat, render: impl FnOnce() -> Option<RgbaImage> + Send + 'static) -> Self {
-        Self::spawn(format, true, render)
-    }
-
-    fn spawn(format: ImageFormat, compact: bool, render: impl FnOnce() -> Option<RgbaImage> + Send + 'static) -> Self {
         Self::work(format, false, move || {
             let image = render()?;
-            let encode = if compact { imageops::encode_compact } else { imageops::encode };
-            let data = encode(&image, format).map_err(|err| log::error!("Kodieren fehlgeschlagen: {err:#}")).ok();
-            Some((image, data))
+            let data = encoded(imageops::encode(&image, format), 1.0);
+            Some(Rendered { image, data, scale: 1.0 })
+        })
+    }
+
+    /// Wie `new`, PNG aber dichter gepackt (`imageops::encode_compact`) und mit Auflösung: für die Datei im
+    /// Ablageordner. `scale`: Pixel je Punkt des gerenderten Bildes.
+    pub fn compact(format: ImageFormat, scale: f64, render: impl FnOnce() -> Option<RgbaImage> + Send + 'static) -> Self {
+        Self::work(format, false, move || {
+            let image = render()?;
+            let data = encoded(imageops::encode_compact(&image, format), scale);
+            Some(Rendered { image, data, scale })
         })
     }
 
     /// Rendern und Kodieren in einem Schritt, der selbst über Auflösung und Daten entscheidet („Automatisch“).
-    pub fn adaptive(format: ImageFormat, work: impl FnOnce() -> Option<(RgbaImage, Option<Vec<u8>>)> + Send + 'static) -> Self {
+    pub fn adaptive(format: ImageFormat, work: impl FnOnce() -> Option<Rendered> + Send + 'static) -> Self {
         Self::work(format, true, work)
     }
 
-    fn work(format: ImageFormat, adaptive: bool, work: impl FnOnce() -> Option<(RgbaImage, Option<Vec<u8>>)> + Send + 'static) -> Self {
+    fn work(format: ImageFormat, adaptive: bool, work: impl FnOnce() -> Option<Rendered> + Send + 'static) -> Self {
         let promise = Self { format, adaptive, inner: Arc::new((Mutex::new(State::default()), Condvar::new())) };
         let inner = promise.inner.clone();
         std::thread::Builder::new()
             .name("knips-encode".into())
             .spawn(move || {
-                let (image, data) = match work() {
-                    Some((image, data)) => (Some(Arc::new(image)), data.map(Arc::new)),
-                    None => (None, None),
+                let done = match work() {
+                    Some(Rendered { image, data, scale }) => State { done: true, image: Some(Arc::new(image)), data: data.map(Arc::new), scale },
+                    None => State { done: true, scale: 1.0, ..State::default() },
                 };
                 let (lock, cv) = &*inner;
-                let mut s = lock.lock();
-                s.image = image;
-                s.data = data;
-                s.done = true;
+                *lock.lock() = done;
                 cv.notify_all();
             })
             .expect("Kodier-Thread");
@@ -79,9 +83,10 @@ impl ImagePromise {
         Self::new(format, move || Some(image))
     }
 
-    /// Bereits kodierte Daten (z. B. aus einer Datei) — keine erneute Kodierung.
-    pub fn encoded(image: RgbaImage, data: Vec<u8>, format: ImageFormat) -> Self {
-        let state = State { done: true, image: Some(Arc::new(image)), data: Some(Arc::new(data)) };
+    /// Bereits kodierte Daten (z. B. aus einer Datei) — keine erneute Kodierung. `scale`: Pixel je Punkt; Dateien
+    /// bis 1.0.2 tragen die Auflösung noch nicht, hier kommt sie nach.
+    pub fn encoded(image: RgbaImage, data: Vec<u8>, format: ImageFormat, scale: f64) -> Self {
+        let state = State { done: true, image: Some(Arc::new(image)), data: Some(Arc::new(dpi::with_scale(data, scale))), scale };
         Self { format, adaptive: false, inner: Arc::new((Mutex::new(state), Condvar::new())) }
     }
 
@@ -101,6 +106,16 @@ impl ImagePromise {
     pub fn data(&self) -> Option<Arc<Vec<u8>>> {
         self.wait().data.clone()
     }
+
+    /// Pixel je Punkt der fertigen Ausgabe: Über 1 steht die Auflösung auch in den Daten (`knips_core::dpi`).
+    pub fn scale(&self) -> f64 {
+        self.wait().scale
+    }
+}
+
+/// Kodierte Daten mit Auflösung; Fehler landen im Log.
+fn encoded(data: anyhow::Result<Vec<u8>>, scale: f64) -> Option<Vec<u8>> {
+    data.map_err(|err| log::error!("Kodieren fehlgeschlagen: {err:#}")).ok().map(|data| dpi::with_scale(data, scale))
 }
 
 impl ImageProvider for ImagePromise {
@@ -112,6 +127,9 @@ impl ImageProvider for ImagePromise {
     }
     fn image(&self) -> Option<Arc<RgbaImage>> {
         ImagePromise::image(self)
+    }
+    fn scale(&self) -> f64 {
+        ImagePromise::scale(self)
     }
 }
 
@@ -127,13 +145,14 @@ pub fn output_promise(settings: &Settings, scale: f64, format: ImageFormat, rend
         return ImagePromise::adaptive(format, move || {
             let full = render()?;
             if let Some(data) = imageops::encode_palette(&full) {
-                return Some((full, Some(data)));
+                return Some(Rendered { image: full, data: Some(dpi::with_scale(data, scale)), scale });
             }
             let image = shrink(full, fallback);
-            let data = imageops::encode_compact(&image, ImageFormat::Png).map_err(|err| log::error!("Kodieren fehlgeschlagen: {err:#}")).ok();
-            Some((image, data))
+            let scale = scale * fallback;
+            let data = encoded(imageops::encode_compact(&image, ImageFormat::Png), scale);
+            Some(Rendered { image, data, scale })
         });
     }
     let factor = settings.output_factor(scale, format);
-    ImagePromise::compact(format, move || render().map(|img| shrink(img, factor)))
+    ImagePromise::compact(format, scale * factor, move || render().map(|img| shrink(img, factor)))
 }

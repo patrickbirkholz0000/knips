@@ -174,6 +174,27 @@ impl IRect {
     pub fn offset(&self, dx: i32, dy: i32) -> IRect {
         IRect::new(self.x + dx, self.y + dy, self.width, self.height)
     }
+    /// Fenster, von dem kaum noch etwas auf einem Bildschirm liegt (abgesteckt, kleinere Auflösung): die Stelle, an der
+    /// man es wieder greifen kann, im nächstgelegenen Arbeitsbereich. `None`: Es ist gut zu sehen und bleibt, wo es ist.
+    pub fn pulled_in(&self, work_areas: &[IRect]) -> Option<IRect> {
+        const ENOUGH: i32 = 48;
+        let (w, h) = (ENOUGH.min(self.width), ENOUGH.min(self.height));
+        if work_areas.iter().any(|a| self.intersection(a).is_some_and(|v| v.width >= w && v.height >= h)) {
+            return None;
+        }
+        let center = |r: &IRect| (r.x as i64 + r.width as i64 / 2, r.y as i64 + r.height as i64 / 2);
+        let (cx, cy) = center(self);
+        let nearest = work_areas.iter().min_by_key(|a| {
+            // Abstand zum Rechteck, nicht zu seiner Mitte: Ein breiter Bildschirm daneben ist näher als ein kleiner dahinter.
+            let dx = (a.x as i64 - cx).max(cx - a.right() as i64).max(0);
+            let dy = (a.y as i64 - cy).max(cy - a.bottom() as i64).max(0);
+            dx * dx + dy * dy
+        })?;
+        // Passt es nicht ganz hinein, zählt die linke obere Ecke.
+        let x = self.x.min(nearest.right() - self.width).max(nearest.x);
+        let y = self.y.min(nearest.bottom() - self.height).max(nearest.y);
+        Some(IRect::new(x, y, self.width, self.height))
+    }
     pub fn to_rect(&self) -> Rect {
         Rect::new(self.x as f64, self.y as f64, self.width as f64, self.height as f64)
     }
@@ -195,5 +216,28 @@ mod tests {
         assert_eq!(a.union(&b), Rect::new(0.0, 0.0, 15.0, 15.0));
         assert!(a.intersection(&Rect::new(20.0, 0.0, 1.0, 1.0)).is_null());
         assert_eq!(Rect::new(0.2, 0.7, 1.0, 1.0).integral(), Rect::new(0.0, 0.0, 2.0, 2.0));
+    }
+
+    /// Bildschirm abgesteckt oder kleiner: Verlorene Fenster kommen zurück, sichtbare bleiben stehen.
+    #[test]
+    fn lost_windows_come_back() {
+        let main = IRect::new(0, 0, 1920, 1040);
+        let left = IRect::new(-1280, 0, 1280, 984);
+        let pin = |x, y| IRect::new(x, y, 400, 300);
+        // Ganz oder zum Teil sichtbar (auch über zwei Bildschirme): nichts tun.
+        assert_eq!(pin(100, 100).pulled_in(&[main]), None);
+        assert_eq!(pin(1800, 900).pulled_in(&[main]), None);
+        assert_eq!(pin(-200, 100).pulled_in(&[main, left]), None);
+        // Auf dem abgesteckten Bildschirm: an den Rand des verbliebenen, sonst unverändert.
+        assert_eq!(pin(2400, 200).pulled_in(&[main]), Some(pin(1520, 200)));
+        assert_eq!(pin(-900, 500).pulled_in(&[main]), Some(pin(0, 500)));
+        // Nur noch ein Streifen von 20 Pixeln: gilt als weg.
+        assert_eq!(pin(1900, 300).pulled_in(&[main]), Some(pin(1520, 300)));
+        // Der nähere Bildschirm gewinnt.
+        assert_eq!(pin(-2000, 100).pulled_in(&[main, left]), Some(pin(-1280, 100)));
+        // Größer als der Bildschirm: oben links beginnen. Winzige Pins brauchen keine 48 Pixel.
+        assert_eq!(IRect::new(3000, 0, 2500, 1500).pulled_in(&[main]), Some(IRect::new(0, 0, 2500, 1500)));
+        assert_eq!(IRect::new(1890, 10, 30, 30).pulled_in(&[main]), None);
+        assert_eq!(pin(0, 0).pulled_in(&[]), None);
     }
 }

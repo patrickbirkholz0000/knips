@@ -260,9 +260,13 @@ impl Recording {
         let settings = k.settings.get();
         // Videos in Bildschirmgröße (1×): 1 Pixel pro Punkt; sonst volle Auflösung.
         let hevc = settings.recording_hevc && knips_platform::media::hevc_available();
-        let size = knips_core::videosize::fit(points, if settings.recording_at_screen_size { 1.0 } else { s }, hevc);
-        let global = wm::global(&monitor, rect);
+        let Some(size) = knips_core::videosize::fit(points, if settings.recording_at_screen_size { 1.0 } else { s }, hevc) else {
+            k.hud.show("Bereich zu schmal für ein Video", "error");
+            return;
+        };
         let full = rect.width == monitor.rect.width && rect.height == monitor.rect.height;
+        let rect = size.source(rect, s);
+        let global = wm::global(&monitor, rect);
         let cancel = Arc::new(AtomicBool::new(false));
         let path = folder.join(format!("{FILE_PREFIX}{}.mp4", uuid::Uuid::new_v4()));
         {

@@ -3,7 +3,7 @@
 //! (und JFIF) nur an; erst wenn jemand einfügt, kommt `WM_RENDERFORMAT` und das Bild wird kodiert.
 
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, OnceLock};
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
 use knips_core::model::ImageFormat;
-use knips_core::RgbaImage;
+use knips_core::{dpi, RgbaImage};
 use parking_lot::Mutex;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -37,6 +37,8 @@ pub trait ImageProvider: Send + Sync {
     /// Kodierte Daten im Format `format()`.
     fn encoded(&self) -> Option<Vec<u8>>;
     fn image(&self) -> Option<Arc<RgbaImage>>;
+    /// Pixel je Punkt: So groß ist das Bild gemeint (2 = Bildschirm mit 200 %).
+    fn scale(&self) -> f64;
 }
 
 const CF_UNICODETEXT: u32 = 13;
@@ -166,8 +168,9 @@ fn get(format: u32) -> Option<Vec<u8>> {
 // ---------------------------------------------------------------- Bildformate
 
 /// Zeilen RGBA → BGRA, von unten nach oben (klassisches DIB), mit V5-Kopf und Alpha-Maske.
-fn build_dibv5(img: &RgbaImage) -> Vec<u8> {
+fn build_dibv5(img: &RgbaImage, scale: f64) -> Vec<u8> {
     let (w, h) = (img.width() as usize, img.height() as usize);
+    let per_metre = dpi::pixels_per_metre(scale) as i32;
     let header = BITMAPV5HEADER {
         bV5Size: std::mem::size_of::<BITMAPV5HEADER>() as u32,
         bV5Width: w as i32,
@@ -176,6 +179,8 @@ fn build_dibv5(img: &RgbaImage) -> Vec<u8> {
         bV5BitCount: 32,
         bV5Compression: BI_BITFIELDS,
         bV5SizeImage: (w * h * 4) as u32,
+        bV5XPelsPerMeter: per_metre,
+        bV5YPelsPerMeter: per_metre,
         bV5RedMask: 0x00FF_0000,
         bV5GreenMask: 0x0000_FF00,
         bV5BlueMask: 0x0000_00FF,
@@ -319,13 +324,6 @@ fn first_drop_file(d: &[u8]) -> Option<PathBuf> {
     }
 }
 
-fn is_image_file(p: &Path) -> bool {
-    matches!(
-        p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
-        Some("png" | "jpg" | "jpeg" | "gif" | "bmp")
-    )
-}
-
 // ---------------------------------------------------------------- Clipboard-Thread
 
 enum Req {
@@ -349,7 +347,8 @@ fn render_png(p: &dyn ImageProvider) -> Option<Vec<u8>> {
             return Some(b);
         }
     }
-    knips_core::imageops::encode(&*p.image()?, ImageFormat::Png).ok()
+    let data = knips_core::imageops::encode(&*p.image()?, ImageFormat::Png).ok()?;
+    Some(dpi::with_scale(data, p.scale()))
 }
 
 /// Ein verzögertes Format liefern. Die Zwischenablage ist dabei vom Anfragenden geöffnet.
@@ -359,7 +358,7 @@ fn render(format: u32) {
     let (bit, bytes) = if format == f.png {
         (1u8, render_png(&*p))
     } else if format == CF_DIBV5 {
-        (2u8, p.image().map(|i| build_dibv5(&i)))
+        (2u8, p.image().map(|i| build_dibv5(&i, p.scale())))
     } else if format == f.jfif {
         (4u8, if p.format() == ImageFormat::Jpeg { p.encoded() } else { None })
     } else {
@@ -629,28 +628,32 @@ pub fn set_files(paths: &[PathBuf]) -> Result<()> {
     call(Req::Files(paths.to_vec())).map(|_| ())
 }
 
-/// Bild aus der Zwischenablage: PNG, sonst DIB(V5), sonst erste Bilddatei aus CF_HDROP.
-pub fn get_image() -> Option<RgbaImage> {
+/// Bild aus der Zwischenablage: PNG, sonst DIB(V5), sonst erste Bilddatei aus CF_HDROP. Dazu die Pixel je Punkt,
+/// wenn sie bekannt sind: bei eigenen Bildern immer, bei fremden aus der Auflösung in den Daten (`knips_core::dpi`).
+pub fn get_image() -> Option<(RgbaImage, Option<f64>)> {
     if DISABLED.load(Ordering::SeqCst) {
         return None;
     }
     let f = formats();
     // Daten bei geöffneter Zwischenablage kopieren, danach (ohne Sperre) dekodieren.
-    let (png, dib, drop) = {
+    let (own, png, dib, drop) = {
         let _open = open(None).ok()?;
-        (get(f.png), get(CF_DIBV5).or_else(|| get(CF_DIB)), get(CF_HDROP))
+        (current_provider(), get(f.png), get(CF_DIBV5).or_else(|| get(CF_DIB)), get(CF_HDROP))
     };
-    if let Some(img) = png.and_then(|b| knips_core::imageops::decode(&b).ok()) {
-        return Some(img);
+    if let Some(data) = png {
+        if let Ok(img) = knips_core::imageops::decode(&data) {
+            return Some((img, own.map(|p| p.scale()).or_else(|| dpi::scale_in(&data))));
+        }
     }
     if let Some(img) = dib.and_then(|b| parse_dib(&b)) {
-        return Some(img);
+        return Some((img, own.map(|p| p.scale())));
     }
     let path = first_drop_file(&drop?)?;
-    if !is_image_file(&path) {
+    if !knips_core::imageops::is_image_file(&path) {
         return None;
     }
-    knips_core::imageops::load(&path).ok()
+    let data = std::fs::read(&path).ok()?;
+    Some((super::images::decode(&data).ok()?, dpi::scale_in(&data)))
 }
 
 /// Selbsttests: Zwischenablage nie anfassen.

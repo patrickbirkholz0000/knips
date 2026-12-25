@@ -326,11 +326,31 @@ pub fn setup(app: &AppHandle) -> anyhow::Result<()> {
         crate::telemetry::maybe_ask(&app2);
     });
     crate::quit::watch_session();
+    knips_platform::session::watch_screens(|| {
+        std::thread::spawn(screens_changed);
+    });
     telemetry.count("app_launch");
     telemetry.start();
     updates.start();
     log::info!("Knips {} gestartet ({})", app.package_info().version, if knips_platform::IS_REAL { "Windows" } else { "Attrappe" });
     Ok(())
+}
+
+/// Bildschirm ab- oder angesteckt, Auflösung, Skalierung oder Taskleiste geändert (eigener Thread). Das Auswahl-Overlay
+/// bricht von selbst ab, eine Bildschirmaufnahme läuft weiter, solange es ihren Bereich noch gibt.
+fn screens_changed() {
+    let Some(k) = try_knips() else { return };
+    let screens: Vec<String> = knips_platform::monitors::list()
+        .iter()
+        .map(|m| format!("{} {}×{} bei {},{} ({} %)", m.name, m.rect.width, m.rect.height, m.rect.x, m.rect.y, (m.scale * 100.0).round()))
+        .collect();
+    log::info!("Bildschirme geändert: {}", screens.join(" · "));
+    k.scroll.screens_changed();
+    k.cards.screens_changed();
+    k.pins.screens_changed();
+    if let Some(bar) = wm::get(&k.app, crate::recording::CONTROLS).filter(|w| w.is_visible().unwrap_or(false)) {
+        wm::pull_in(&bar);
+    }
 }
 
 /// Zweiter Start, während Knips läuft (Doppelklick auf einen knips://-Link, Stream Deck, Kommandozeile):

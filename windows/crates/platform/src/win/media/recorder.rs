@@ -202,9 +202,14 @@ struct Session {
     pool_size: SizeInt32,
     tokens: (i64, i64),
     staging: Option<(ID3D11Texture2D, u32, u32)>,
+    /// Aufgenommener Teil des Bildschirms.
     rect: IRect,
+    /// Der ganze Bildschirm: Ändert sich seine Auflösung, folgt ihm das Video.
+    whole: bool,
     dw: usize,
     dh: usize,
+    /// Wohin das Bild im Video kommt (x, y, Breite, Höhe); füllt es, solange sich die Auflösung nicht ändert.
+    place: (usize, usize, usize, usize),
     // Bildablauf
     first_ts: Option<i64>,
     video_first: Arc<AtomicI64>,
@@ -352,9 +357,11 @@ impl Session {
             pool_size: size,
             tokens: (t1, t2),
             staging: None,
+            whole: pure::covers_screen(rect, (size.Width, size.Height), opts.monitor.scale),
             rect,
             dw,
             dh,
+            place: (0, 0, dw, dh),
             first_ts: None,
             video_first: video_first.clone(),
             gate: FrameGate::new(fps),
@@ -498,6 +505,17 @@ impl Session {
             log::info!("Bildschirmgröße {}×{} → {}×{}", self.pool_size.Width, self.pool_size.Height, content.Width, content.Height);
             self.pool.Recreate(&self.d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, 4, content).ctx("Puffer neu anlegen")?;
             self.pool_size = content;
+            // Ein zurückgestelltes Bild hat noch die alte Größe.
+            if let Some((old, _)) = self.pending.take() {
+                let _ = old.Close();
+            }
+            let screen = IRect::new(0, 0, content.Width, content.Height);
+            if self.whole {
+                self.rect = screen;
+                self.place = pure::centered(content.Width.max(1) as usize, content.Height.max(1) as usize, (self.dw, self.dh));
+            } else if self.rect.intersection(&screen) != Some(self.rect) {
+                self.fail("Die Auflösung des Bildschirms hat sich geändert, der aufgenommene Bereich passt nicht mehr darauf.".into());
+            }
             return Ok(None);
         }
         let ts = frame.SystemRelativeTime().ctx("Bildzeit")?.Duration;
@@ -562,10 +580,10 @@ impl Session {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: gültiger Ausgabezeiger.
         unsafe { tex.GetDesc(&mut desc) };
-        let region = self
-            .rect
-            .intersection(&IRect::new(0, 0, desc.Width as i32, desc.Height as i32))
-            .ok_or_else(|| anyhow!("Aufnahmebereich außerhalb des Bildes"))?;
+        let region = self.rect;
+        if region.intersection(&IRect::new(0, 0, desc.Width as i32, desc.Height as i32)) != Some(region) {
+            bail!("Der aufgenommene Bereich liegt nicht mehr auf dem Bildschirm.");
+        }
         let (rw, rh) = (region.width as u32, region.height as u32);
 
         if self.staging.as_ref().map(|(_, w, h)| (*w, *h)) != Some((rw, rh)) {
@@ -605,7 +623,20 @@ impl Session {
             let ok = !mapped.pData.is_null() && pitch >= rw as usize * 4;
             if ok {
                 let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * rh as usize);
-                pure::crop_scale_bgra(src, pitch, (0, 0, rw as usize, rh as usize), &mut self.clean, self.dw, self.dh);
+                let whole = (0, 0, rw as usize, rh as usize);
+                let (x, y, w, h) = self.place;
+                if (w, h) == (self.dw, self.dh) {
+                    pure::crop_scale_bgra(src, pitch, whole, &mut self.clean, w, h);
+                } else {
+                    // Anderes Seitenverhältnis als zu Beginn: mittig auf Schwarz.
+                    self.scratch.resize(w * h * 4, 0);
+                    pure::crop_scale_bgra(src, pitch, whole, &mut self.scratch, w, h);
+                    self.clean.fill(0);
+                    for (row, line) in self.scratch.chunks_exact(w * 4).enumerate() {
+                        let at = ((y + row) * self.dw + x) * 4;
+                        self.clean[at..at + w * 4].copy_from_slice(line);
+                    }
+                }
             }
             self.ctx.Unmap(staging, 0);
             if !ok {
@@ -625,12 +656,13 @@ impl Session {
         let abs = self.first_ts.unwrap_or(0) + pts;
         self.clicks.retain(|c| abs - c.ts < 5 * pure::TICKS);
         let rings: Vec<(f64, f64, f64)> = if self.opts.show_clicks {
-            let k = self.dw as f64 / self.opts.rect.width.max(1) as f64;
-            let origin = (self.opts.monitor.rect.x + self.opts.rect.x, self.opts.monitor.rect.y + self.opts.rect.y);
+            let (left, top, width, _) = self.place;
+            let k = k_scale(width, self.rect.width);
+            let origin = (self.opts.monitor.rect.x + self.rect.x, self.opts.monitor.rect.y + self.rect.y);
             self.clicks
                 .iter()
                 .filter(|c| abs - c.ts >= 0 && abs - c.ts < CLICK_TICKS)
-                .map(|c| ((c.x - origin.0) as f64 * k, (c.y - origin.1) as f64 * k, pure::ticks_to_secs(abs - c.ts)))
+                .map(|c| (left as f64 + (c.x - origin.0) as f64 * k, top as f64 + (c.y - origin.1) as f64 * k, pure::ticks_to_secs(abs - c.ts)))
                 .collect()
         } else {
             Vec::new()
@@ -642,7 +674,7 @@ impl Session {
         } else {
             self.scratch.clear();
             self.scratch.extend_from_slice(&self.clean);
-            let radius = pure::CLICK_RADIUS_PT * self.opts.monitor.scale * k_scale(dw, self.opts.rect.width);
+            let radius = pure::CLICK_RADIUS_PT * self.opts.monitor.scale * k_scale(self.place.2, self.rect.width);
             for (x, y, age) in rings {
                 pure::draw_click(&mut self.scratch, dw, dh, x, y, radius, age);
             }

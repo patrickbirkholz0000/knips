@@ -20,10 +20,10 @@ mod mock;
 #[cfg(not(windows))]
 use mock as imp;
 
-pub use imp::{capture, clipboard, hotkeys, media, monitors, ocr, overlay, session, shell, sound, system};
-/// Testbild und simulierte Eingaben: unter Windows nur mit Feature `dev` (Selbsttests).
+pub use imp::{capture, clipboard, hotkeys, images, media, monitors, ocr, overlay, session, shell, sound, system};
+/// Testbild, simulierte Eingaben und Bildschirm-Umbau: unter Windows nur mit Feature `dev` (Selbsttests).
 #[cfg(any(feature = "dev", not(windows)))]
-pub use imp::{sample, testinput};
+pub use imp::{sample, testdisplay, testinput};
 pub use types::*;
 
 /// `true` unter Windows, `false` in der Attrappe.

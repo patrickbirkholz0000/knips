@@ -272,7 +272,8 @@ impl AudioClock {
 // ───────────────────────── Pixel ─────────────────────────
 
 /// Ausschnitt `(rx, ry, rw, rh)` aus BGRA-Zeilen (`stride` Bytes) auf `dw × dh` verkleinern/vergrößern
-/// (Flächenmittel). `src` beginnt beim Bildursprung der Quelle. Läuft auf mehreren Threads.
+/// (Flächenmittel, auch bei krummen Faktoren genau). `src` beginnt beim Bildursprung der Quelle. Läuft auf mehreren
+/// Threads.
 pub fn crop_scale_bgra(
     src: &[u8],
     stride: usize,
@@ -309,38 +310,61 @@ fn scale_rows(src: &[u8], stride: usize, rect: (usize, usize, usize, usize), out
         }
         return;
     }
-    // Spaltengrenzen einmal berechnen.
-    let xr: Vec<(usize, usize)> = (0..dw)
-        .map(|x| {
-            let x0 = x * rw / dw;
-            let x1 = (((x + 1) * rw).div_ceil(dw)).clamp(x0 + 1, rw);
-            (x0, x1)
-        })
-        .collect();
-    for (i, row) in out.chunks_mut(dw * 4).enumerate() {
-        let y = first_row + i;
-        let y0 = y * rh / dh;
-        let y1 = (((y + 1) * rh).div_ceil(dh)).clamp(y0 + 1, rh);
-        for (x, &(x0, x1)) in xr.iter().enumerate() {
-            let (mut b, mut g, mut r, mut a) = (0u32, 0u32, 0u32, 0u32);
-            for sy in y0..y1 {
-                let base = (ry + sy) * stride + rx * 4;
-                for px in src[base + x0 * 4..base + x1 * 4].chunks_exact(4) {
-                    b += px[0] as u32;
-                    g += px[1] as u32;
-                    r += px[2] as u32;
-                    a += px[3] as u32;
+    let columns = shares(rw, dw, 0..dw);
+    let rows = shares(rh, dh, first_row..first_row + out.len() / (dw * 4));
+    // Erst die Quellzeilen einer Zielzeile gewichtet zusammenzählen, dann die Spalten: 8 Bit Farbe + 2 × 8 Bit Gewicht.
+    let mut sums = vec![0u32; rw * 4];
+    for (row, (y0, row_shares)) in out.chunks_mut(dw * 4).zip(&rows) {
+        sums.fill(0);
+        for (i, &share) in row_shares.iter().enumerate() {
+            let base = (ry + y0 + i) * stride + rx * 4;
+            for (sum, &v) in sums.iter_mut().zip(&src[base..base + rw * 4]) {
+                *sum += v as u32 * share;
+            }
+        }
+        for (px, (x0, column_shares)) in row.chunks_exact_mut(4).zip(&columns) {
+            let mut color = [32_768u32; 4];
+            for (s, &share) in sums[x0 * 4..].chunks_exact(4).zip(column_shares) {
+                for (c, &v) in color.iter_mut().zip(s) {
+                    *c += v * share;
                 }
             }
-            let n = ((y1 - y0) * (x1 - x0)) as u32;
-            let h = n / 2;
-            let o = x * 4;
-            row[o] = ((b + h) / n) as u8;
-            row[o + 1] = ((g + h) / n) as u8;
-            row[o + 2] = ((r + h) / n) as u8;
-            row[o + 3] = ((a + h) / n) as u8;
+            for (d, c) in px.iter_mut().zip(color) {
+                *d = (c >> 16) as u8;
+            }
         }
     }
+}
+
+/// Je Zielpixel: erstes Quellpixel und die Anteile, mit denen es und die folgenden zählen (Summe 256). Bei 150 % zählt das
+/// angeschnittene Pixel nur halb. Zählte es voll, wäre jede Schrift im Video verwaschen.
+fn shares(src: usize, dst: usize, range: std::ops::Range<usize>) -> Vec<(usize, Vec<u32>)> {
+    range
+        .map(|i| {
+            // In Einheiten von 1/dst Quellpixeln: Zielpixel i reicht von i·src bis (i+1)·src, Quellpixel j von j·dst bis (j+1)·dst.
+            let (from, to) = (i * src, (i + 1) * src);
+            let first = from / dst;
+            let last = (to - 1) / dst;
+            let upto = |edge: usize| ((edge - from) * 256 + src / 2) / src;
+            let list = (first..=last).map(|j| (upto(((j + 1) * dst).min(to)) - upto((j * dst).max(from))) as u32).collect();
+            (first, list)
+        })
+        .collect()
+}
+
+/// Nimmt `rect` den ganzen Bildschirm auf (`screen`: Breite, Höhe)? Videos haben gerade Maße, bei krummer Skalierung
+/// fehlen deshalb rechts und unten bis zu zwei Punkte (1366 × 768 bei 125 % → 1365 × 767).
+pub fn covers_screen(rect: knips_core::geometry::IRect, screen: (i32, i32), scale: f64) -> bool {
+    let trimmed = (2.0 * scale).ceil() as i32;
+    let covers = |start: i32, len: i32, all: i32| start == 0 && (0..trimmed).contains(&(all - len));
+    covers(rect.x, rect.width, screen.0) && covers(rect.y, rect.height, screen.1)
+}
+
+/// `(w, h)` so groß wie möglich und mittig in `into`: linke obere Ecke und Größe in Videopixeln.
+pub fn centered(w: usize, h: usize, into: (usize, usize)) -> (usize, usize, usize, usize) {
+    let (iw, ih) = into;
+    let (dw, dh) = if w * ih >= h * iw { (iw, (h * iw / w.max(1)).clamp(1, ih)) } else { ((w * ih / h.max(1)).clamp(1, iw), ih) };
+    ((iw - dw) / 2, (ih - dh) / 2, dw, dh)
 }
 
 /// Größe eines NV12-Bildes (Y-Ebene + gemischte UV-Ebene).
@@ -676,6 +700,69 @@ mod tests {
         let mut dst = vec![0u8; 4];
         crop_scale_bgra(&src, w * 4, (0, 0, 4, 4), &mut dst, 1, 1);
         assert_eq!(dst[0], 128);
+    }
+
+    /// Bei 150 % (drei Pixel auf zwei) zählt das mittlere je zur Hälfte, bei 125 % ist es genauso genau.
+    #[test]
+    fn krumme_faktoren_sind_gewichtet() {
+        assert_eq!(shares(3, 2, 0..2), [(0, vec![171, 85]), (1, vec![85, 171])]);
+        assert_eq!(shares(4, 2, 0..2), [(0, vec![128, 128]), (2, vec![128, 128])]);
+        assert_eq!(shares(1, 3, 0..3), [(0, vec![256]), (0, vec![256]), (0, vec![256])]);
+        for (src, dst) in [(1920, 1536), (2880, 1920), (3840, 640), (801, 800), (20, 48), (400, 960), (7, 5), (5, 7)] {
+            let all = shares(src, dst, 0..dst);
+            assert!(all.iter().all(|(first, s)| s.iter().sum::<u32>() == 256 && first + s.len() <= src), "{src} → {dst}");
+            assert!(all.windows(2).all(|w| w[0].0 <= w[1].0), "{src} → {dst}");
+            // Jedes Quellpixel kommt vor.
+            assert_eq!(all.last().map(|(first, s)| first + s.len()), Some(src));
+        }
+        let gray = |v: &[u8]| -> Vec<u8> { v.iter().flat_map(|&v| [v, v, v, 255]).collect() };
+        let mut dst = vec![0u8; 2 * 4];
+        crop_scale_bgra(&gray(&[0, 90, 180]), 12, (0, 0, 3, 1), &mut dst, 2, 1);
+        assert_eq!(dst, gray(&[30, 150]));
+        // Einfarbiges bleibt genau, auch vergrößert.
+        let mut dst = vec![0u8; 13 * 11 * 4];
+        crop_scale_bgra(&gray(&[137; 7 * 5]), 7 * 4, (0, 0, 7, 5), &mut dst, 13, 11);
+        assert_eq!(dst, gray(&[137; 13 * 11]));
+    }
+
+    /// Tempo der Umrechnung je Bild: `cargo test --release -p knips-platform -- --ignored --nocapture tempo`.
+    #[test]
+    #[ignore]
+    fn tempo_der_skalierung() {
+        for ((w, h), (dw, dh)) in [((3840, 2160), (1920, 1080)), ((2880, 1800), (1920, 1200)), ((1920, 1200), (1536, 960)), ((3840, 2160), (640, 360)), ((1920, 1080), (1920, 1080))] {
+            let src: Vec<u8> = (0..w * h * 4).map(|i| (i * 31 % 251) as u8).collect();
+            let mut dst = vec![0u8; dw * dh * 4];
+            let t = std::time::Instant::now();
+            for _ in 0..10 {
+                crop_scale_bgra(&src, w * 4, (0, 0, w, h), &mut dst, dw, dh);
+            }
+            println!("{w}×{h} → {dw}×{dh}: {:.1} ms", t.elapsed().as_secs_f64() * 100.0);
+        }
+    }
+
+    #[test]
+    fn ganzer_bildschirm_auch_ohne_die_letzte_spalte() {
+        use knips_core::geometry::IRect;
+        for (screen, scale) in [((1920, 1080), 1.0), ((1366, 768), 1.0), ((1366, 768), 1.25), ((2560, 1600), 1.5), ((2880, 1800), 1.75), ((3840, 2160), 2.0)] {
+            let points = (screen.0 as f64 / scale, screen.1 as f64 / scale);
+            let whole = IRect::new(0, 0, screen.0, screen.1);
+            for wanted in [1.0, scale] {
+                let taken = knips_core::videosize::fit(points, wanted, false).unwrap().source(whole, scale);
+                assert!(covers_screen(taken, screen, scale), "{screen:?} bei {scale}: {taken:?}");
+            }
+        }
+        assert!(!covers_screen(IRect::new(0, 0, 1920, 1040), (1920, 1080), 1.0));
+        assert!(!covers_screen(IRect::new(10, 0, 1910, 1080), (1920, 1080), 1.0));
+        assert!(!covers_screen(IRect::new(0, 0, 960, 1080), (1920, 1080), 1.0));
+    }
+
+    #[test]
+    fn anderes_seitenverhaeltnis_kommt_mittig() {
+        assert_eq!(centered(1280, 720, (1920, 1080)), (0, 0, 1920, 1080));
+        assert_eq!(centered(1024, 768, (1920, 1080)), (240, 0, 1440, 1080));
+        assert_eq!(centered(1080, 1920, (1920, 1080)), (656, 0, 607, 1080));
+        assert_eq!(centered(3440, 1440, (1920, 1080)), (0, 138, 1920, 803));
+        assert_eq!(centered(5000, 1, (100, 100)), (0, 49, 100, 1));
     }
 
     #[test]

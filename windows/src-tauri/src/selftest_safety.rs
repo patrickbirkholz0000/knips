@@ -33,10 +33,10 @@ use crate::store::Store;
 use crate::{paths, wm};
 
 #[derive(Default)]
-struct Checks(Vec<String>);
+pub(crate) struct Checks(Vec<String>);
 
 impl Checks {
-    fn ok(&mut self, name: &str, ok: bool, detail: impl std::fmt::Display) {
+    pub(crate) fn ok(&mut self, name: &str, ok: bool, detail: impl std::fmt::Display) {
         let detail = detail.to_string();
         if ok {
             println!("   ✓ {name}{}", if detail.is_empty() { String::new() } else { format!(" ({detail})") });
@@ -46,7 +46,7 @@ impl Checks {
         }
     }
 
-    fn done(self) -> Result<()> {
+    pub(crate) fn done(self) -> Result<()> {
         if self.0.is_empty() {
             Ok(())
         } else {
@@ -96,7 +96,7 @@ impl Shelf {
     }
 }
 
-fn file(item: &CaptureItem) -> PathBuf {
+pub(crate) fn file(item: &CaptureItem) -> PathBuf {
     PathBuf::from(&item.file_path)
 }
 
@@ -413,14 +413,16 @@ fn videos(check: &mut Checks, root: &Path, chosen: &Path) -> Result<()> {
 /// Größen, die eine Aufnahme liefern kann (`knips_core::videosize`): Der Encoder muss jede annehmen.
 fn encoder_sizes(check: &mut Checks, root: &Path) -> Result<()> {
     println!("Videogrößen (H.264):");
-    for (w, h) in [(4096, 2304), (2304, 4096), (3840, 2160), (2160, 3840), (4096, 1152), (640, 16), (16, 16), (32, 32), (50, 50), (64, 64), (130, 98)] {
+    for points in [(4096, 2304), (2304, 4096), (3840, 2160), (2160, 3840), (5120, 1440), (640, 16), (16, 640), (16, 16), (33, 47), (50, 50), (130, 98)] {
+        let size = knips_core::videosize::fit((points.0 as f64, points.1 as f64), 1.0, false).context("keine Größe")?;
+        let (w, h) = (size.width, size.height);
         let path = root.join(format!("groesse-{w}x{h}.mp4"));
         let t = Instant::now();
         let result = test_video(&path, (w, h), 6).and_then(|_| media::probe(&path));
         let good = result.as_ref().is_ok_and(|i| (i.width, i.height) == (w, h));
-        check.ok(&format!("{w}×{h}"), good, match result {
+        check.ok(&format!("{}×{}", points.0, points.1), good, match result {
             Ok(i) => format!("{}×{}, {} ms", i.width, i.height, t.elapsed().as_millis()),
-            Err(err) => format!("{err:#}"),
+            Err(err) => format!("{w}×{h}: {err:#}"),
         });
         let _ = std::fs::remove_file(&path);
     }
@@ -433,12 +435,12 @@ fn left() -> u32 {
     TEST_LEFT.lock().unwrap_or(0)
 }
 
-fn alerts() -> Vec<String> {
+pub(crate) fn alerts() -> Vec<String> {
     std::mem::take(TEST_ALERTS.lock().get_or_insert_with(Vec::new))
 }
 
 /// Ausdruck im Fenster, bis er `want` liefert.
-fn wait_js(window: &WebviewWindow, expr: &str, want: &str, secs: u64) -> bool {
+pub(crate) fn wait_js(window: &WebviewWindow, expr: &str, want: &str, secs: u64) -> bool {
     eventually(secs, || probe(window, expr, Duration::from_millis(500)).is_ok_and(|v| v == want))
 }
 
@@ -514,18 +516,22 @@ fn answer(window: &WebviewWindow, button: &str) -> Result<()> {
 
 const ASKING: &str = "document.querySelector('.vid-modal') ? 'fragt' : ''";
 
-fn is_open(app: &AppHandle, window: &WebviewWindow) -> bool {
+pub(crate) fn is_open(app: &AppHandle, window: &WebviewWindow) -> bool {
     app.get_webview_window(window.label()).is_some()
 }
 
 /// Bildschirmaufnahme eines kleinen Bereichs, die gerade läuft.
 fn running_recording() -> Result<()> {
+    recording_of(IRect::new(60, 60, 400, 300))
+}
+
+pub(crate) fn recording_of(rect: IRect) -> Result<()> {
     let k = knips();
     k.settings.update(|s| {
         s.recording_countdown = false;
         s.recording_microphone = false;
     });
-    k.recording.begin(monitors::primary(), IRect::new(60, 60, 400, 300), CaptureSource::Link);
+    k.recording.begin(monitors::primary(), rect, CaptureSource::Link);
     if !eventually(15, || k.recording.is_recording()) {
         bail!("Aufnahme startet nicht: {:?}", alerts());
     }
@@ -538,13 +544,13 @@ fn running_recording() -> Result<()> {
 }
 
 /// Neuestes Video in der Ablage, wenn es eines ist, das vor dem Aufruf noch nicht da war.
-fn new_video(known: &HashSet<Id>) -> Option<(CaptureItem, f64)> {
+pub(crate) fn new_video(known: &HashSet<Id>) -> Option<(CaptureItem, f64)> {
     let item = knips().store.items().into_iter().find(|i| i.kind == CaptureKind::Video && !known.contains(&i.id))?;
     let info = media::probe(&file(&item)).ok()?;
     Some((item, info.duration))
 }
 
-fn known() -> HashSet<Id> {
+pub(crate) fn known() -> HashSet<Id> {
     knips().store.items().iter().map(|i| i.id).collect()
 }
 
@@ -662,9 +668,19 @@ pub fn quit(app: &AppHandle, out: &Path) -> Result<()> {
     let video = new_video(&before);
     check.ok("währenddessen: endet von selbst, das Video ist gespeichert, mit Meldung", ended && video.is_some_and(|(_, d)| d > 0.8) && said.iter().any(|s| s.starts_with("Aufnahme vorzeitig beendet")), format!("{said:?}"));
 
-    let areas = k.recording.is_busy();
+    println!("Kleine Bereiche:");
+    let busy = k.recording.is_busy();
     k.recording.begin(monitors::primary(), IRect::new(60, 60, 8, 300), CaptureSource::Link);
-    check.ok("zu kleiner Bereich: keine Aufnahme", !areas && !k.recording.is_busy(), "");
+    k.recording.begin(monitors::primary(), IRect::new(0, 60, 1000, 11), CaptureSource::Link);
+    check.ok("zu klein oder zu schmal: keine Aufnahme", !busy && !k.recording.is_busy(), "");
+    // Eine einzelne Zeile: kleiner, als der Encoder annimmt; wird im Video größer.
+    let before = known();
+    recording_of(IRect::new(60, 60, 400, 20))?;
+    k.recording.stop(true);
+    eventually(15, || new_video(&before).is_some());
+    let info = new_video(&before).and_then(|(item, _)| Some((media::probe(&file(&item)).ok()?, item.scale)));
+    let good = info.as_ref().is_some_and(|(i, scale)| (i.width, i.height) == (960, 48) && i.duration > 0.8 && *scale == 2.4);
+    check.ok("400×20: aufgenommen, im Video 960×48", good, format!("{:?}", info.map(|(i, s)| (i.width, i.height, i.duration, s))));
     check.done()
 }
 

@@ -2,7 +2,7 @@
 //! damit weder der Haupt-Thread noch die Oberfläche hängen.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use knips_core::geometry::Rect;
@@ -174,27 +174,60 @@ pub fn list_items() -> Vec<CaptureItem> {
     knips().store.items()
 }
 
+/// Aufnahme mit ihrer Datei, fertig geschrieben. Verschoben oder gelöscht (Explorer, Abgleich-Programme): Fehler
+/// statt so zu tun, als wäre nichts.
+fn on_disk(item: CaptureItem) -> anyhow::Result<CaptureItem> {
+    let item = knips().store.settled(item.id).unwrap_or(item);
+    if !Path::new(&item.file_path).is_file() {
+        log::warn!("Datei fehlt: {}", item.file_path);
+        anyhow::bail!("Die Datei ist nicht mehr da – verschoben oder gelöscht");
+    }
+    Ok(item)
+}
+
+/// Gescheitertes als Einblendung sagen: Karten, Verlauf und Menü haben keinen Platz für Fehler, und ein Klick, auf den
+/// nichts passiert, sieht aus wie ein Aussetzer.
+fn told<T>(result: Res<T>) -> Res<T> {
+    if let Err(err) = &result {
+        knips().hud.show(err.as_str(), "error");
+    }
+    result
+}
+
+/// Kopieren. „Kopiert“ zeigt die Karte auf sich selbst, der Video-Editor in seinem Fenster; im Verlauf ist dafür kein
+/// Platz, dort sagt es die Einblendung wie auf dem Mac.
 #[tauri::command]
-pub async fn item_copy(id: String) -> Res<()> {
+pub async fn item_copy(window: WebviewWindow, id: String) -> Res<()> {
     let item = item(&id)?;
-    blocking(move || {
-        let k = knips();
-        let item = k.store.settled(item.id).unwrap_or(item);
+    let copied = blocking(move || {
+        let item = on_disk(item)?;
         let path = PathBuf::from(&item.file_path);
+        let busy = |err: anyhow::Error| {
+            log::error!("Zwischenablage: {err:#}");
+            anyhow::anyhow!("Nicht kopiert – die Zwischenablage ist gerade belegt")
+        };
         match item.kind {
             CaptureKind::Image => {
                 // Fertige Bilddatei: Daten direkt übernehmen, nichts neu kodieren.
                 let data = std::fs::read(&path)?;
                 let format = path.extension().and_then(|e| e.to_str()).and_then(ImageFormat::from_extension).unwrap_or(ImageFormat::Png);
                 let image = imageops::decode(&data)?;
-                knips_platform::clipboard::set_item_image(&item.id.to_string(), Arc::new(ImagePromise::encoded(image, data, format)), false)?;
+                let promise = ImagePromise::encoded(image, data, format, item.display_scale());
+                knips_platform::clipboard::set_item_image(&item.id.to_string(), Arc::new(promise), false).map_err(busy)?;
                 count("copy_image");
             }
-            CaptureKind::Video | CaptureKind::Gif => knips_platform::clipboard::set_files(&[path])?,
+            CaptureKind::Video | CaptureKind::Gif => knips_platform::clipboard::set_files(&[path]).map_err(busy)?,
         }
         Ok(())
     })
-    .await
+    .await;
+    if window.label().starts_with("video-") {
+        return copied;
+    }
+    if copied.is_ok() && window.label() == "history" {
+        knips().hud.show("Kopiert", "check");
+    }
+    told(copied)
 }
 
 /// Texterkennung auf der gespeicherten (bereits zensierten) Datei — Zensiertes kann so nie mitkommen.
@@ -202,37 +235,36 @@ pub async fn item_copy(id: String) -> Res<()> {
 pub async fn item_copy_text(id: String) -> Res<()> {
     let item = item(&id)?;
     count("copy_text");
-    blocking(move || {
-        let item = knips().store.settled(item.id).unwrap_or(item);
-        let image = imageops::load(std::path::Path::new(&item.file_path))?;
-        crate::coordinator::copy_text_of(&image, CaptureSource::User);
-        Ok(())
-    })
-    .await
+    told(
+        blocking(move || {
+            let item = on_disk(item)?;
+            let image = imageops::load(Path::new(&item.file_path))?;
+            crate::coordinator::copy_text_of(&image, CaptureSource::User);
+            Ok(())
+        })
+        .await,
+    )
 }
 
 #[tauri::command]
 pub async fn item_pin(id: String) -> Res<()> {
     let item = item(&id)?;
-    blocking(move || {
-        let k = knips();
-        let item = k.store.settled(item.id).unwrap_or(item);
-        let image = imageops::load(std::path::Path::new(&item.file_path))?;
-        k.pins.pin(Arc::new(image), item.display_scale())?;
-        count("pin");
-        Ok(())
-    })
-    .await
+    told(
+        blocking(move || {
+            let item = on_disk(item)?;
+            let image = imageops::load(Path::new(&item.file_path))?;
+            knips().pins.pin(Arc::new(image), item.display_scale())?;
+            count("pin");
+            Ok(())
+        })
+        .await,
+    )
 }
 
 #[tauri::command]
 pub async fn item_reveal(id: String) -> Res<()> {
     let item = item(&id)?;
-    blocking(move || {
-        let item = knips().store.settled(item.id).unwrap_or(item);
-        knips_platform::shell::reveal(std::path::Path::new(&item.file_path))
-    })
-    .await
+    told(blocking(move || knips_platform::shell::reveal(Path::new(&on_disk(item)?.file_path))).await)
 }
 
 #[tauri::command]
@@ -257,7 +289,8 @@ pub fn open_item(app: &AppHandle, id: Id, tool: Option<String>) {
     let Some(item) = k.store.item(id) else { return };
     match item.kind {
         CaptureKind::Gif => {
-            let _ = knips_platform::shell::open_path(std::path::Path::new(&item.file_path));
+            let opened = on_disk(item).and_then(|item| knips_platform::shell::open_path(Path::new(&item.file_path)));
+            let _ = told(opened.map_err(|err| format!("{err:#}")));
         }
         CaptureKind::Image => {
             let label = format!("editor-{id}");
@@ -320,10 +353,9 @@ pub fn item_start_drag(window: WebviewWindow, id: String) -> Res<()> {
     let app = window.app_handle().clone();
     count("drag_out");
     std::thread::spawn(move || {
-        let k = knips();
-        let item = k.store.settled(item.id).unwrap_or(item);
+        let Ok(item) = told(on_disk(item).map_err(|err| format!("{err:#}"))) else { return };
         let file = PathBuf::from(&item.file_path);
-        let thumb = k.store.thumbnail_path(item.id);
+        let thumb = knips().store.thumbnail_path(item.id);
         let _ = app.run_on_main_thread(move || {
             let preview = if thumb.exists() { drag::Image::File(thumb) } else { drag::Image::Raw(vec![]) };
             if let Err(e) = drag::start_drag(&window, drag::DragItem::Files(vec![file]), preview, |_, _| {}, drag::Options::default()) {
@@ -482,7 +514,7 @@ pub async fn save_folder_ok() -> Res<bool> {
 
 /// Ordner vorhanden — oder noch nicht angelegt (z. B. `Bilder\Knips` vor der ersten Aufnahme), aber der nächste
 /// vorhandene Ort darüber ist ein Ordner: Dann legt die Ablage ihn beim Speichern an. Schreibt nichts.
-pub fn folder_reachable(folder: &std::path::Path) -> bool {
+pub fn folder_reachable(folder: &Path) -> bool {
     if folder.is_dir() {
         return true;
     }

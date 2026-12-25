@@ -8,12 +8,15 @@ pub mod overlay;
 pub mod ocr;
 pub mod clipboard;
 pub mod hotkeys;
+pub mod images;
 pub mod session;
 pub mod shell;
 pub mod sound;
 #[cfg(feature = "dev")]
 pub mod sample;
 pub mod media;
+#[cfg(feature = "dev")]
+pub mod testdisplay;
 #[cfg(feature = "dev")]
 pub mod testinput;
 pub mod system;

@@ -192,11 +192,14 @@ impl VideoJobs {
         }
         let source = source_of(&item);
         let tmp = paths::temp_dir().join(format!("export-{}.mp4", uuid::Uuid::new_v4()));
-        let saved = media::export_mp4(&source, &tmp, &document, item.scale.max(1.0), &mut Self::progress(id), &job.cancel)
-            .and_then(|_| k.store.save_video(Some(&tmp), &document, &item));
+        let exported = media::export_mp4(&source, &tmp, &document, item.scale.max(1.0), &mut Self::progress(id), &job.cancel)
+            .and_then(|without_sound| Ok((k.store.save_video(Some(&tmp), &document, &item)?, without_sound)));
         // Gescheitert oder abgebrochen: keine halbe Datei zurücklassen. (Nach dem Speichern ist sie schon verschoben.)
         let _ = std::fs::remove_file(&tmp);
-        let saved = saved?;
+        let (saved, without_sound) = exported?;
+        if let Some(reason) = without_sound {
+            k.alert("Video ohne Ton gespeichert", &format!("{reason} Das Original mit Ton bleibt in Knips."));
+        }
         crate::telemetry::count("export_mp4");
         Ok(saved)
     }

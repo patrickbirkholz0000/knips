@@ -61,6 +61,13 @@ pub fn list() -> Vec<Monitor> {
     v
 }
 
+/// Derselbe Bildschirm, wie er jetzt ist (Auflösung, Skalierung, Lage). `None`: Es gibt ihn nicht mehr. Windows vergibt
+/// das Handle beim Umbau manchmal neu, der Name bleibt.
+pub fn current(before: &Monitor) -> Option<Monitor> {
+    let all = list();
+    all.iter().find(|m| m.id == before.id).or_else(|| all.iter().find(|m| m.name == before.name)).cloned()
+}
+
 /// Monitor unter einem globalen Punkt (sonst der primäre).
 pub fn at_point(x: i32, y: i32) -> Monitor {
     list().into_iter().find(|m| m.rect.contains(x, y)).unwrap_or_else(primary)

@@ -262,6 +262,17 @@ pub fn place(window: &WebviewWindow, monitor: &Monitor, logical: (f64, f64), ori
     let _ = window.set_position(PhysicalPosition::new(origin.0, origin.1));
 }
 
+/// Nach einem Umbau der Bildschirme: Liegt vom Fenster kaum noch etwas im Sichtbaren, zurück in den nächsten
+/// Arbeitsbereich.
+pub fn pull_in(window: &WebviewWindow) {
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else { return };
+    let work_areas: Vec<IRect> = monitors::list().iter().map(|m| m.work).collect();
+    if let Some(r) = IRect::new(pos.x, pos.y, size.width as i32, size.height as i32).pulled_in(&work_areas) {
+        log::info!("Fenster {} zurückgeholt: {},{} → {},{}", window.label(), pos.x, pos.y, r.x, r.y);
+        let _ = window.set_position(PhysicalPosition::new(r.x, r.y));
+    }
+}
+
 /// Mittig auf dem Monitor mit der Maus.
 pub fn center_on_cursor_monitor(window: &WebviewWindow, logical: (f64, f64)) {
     let m = monitors::at_cursor();

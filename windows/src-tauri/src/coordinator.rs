@@ -23,7 +23,7 @@ use crate::wm;
 #[derive(Default)]
 pub struct Coordinator {
     /// Zuletzt aufgenommener Bereich (Monitor + Rechteck, monitor-lokal) für „Letzten Bereich wiederholen“.
-    last_area: Mutex<Option<(isize, IRect)>>,
+    last_area: Mutex<Option<(Monitor, IRect)>>,
     /// Ein Overlay wird gerade vorbereitet (Standbild läuft).
     preparing: AtomicBool,
     /// Eine Aufnahme ohne Overlay läuft (ganzer Bildschirm, letzter Bereich). Ein zweiter Auslöser in dieser Zeit —
@@ -156,7 +156,7 @@ impl Coordinator {
             }
             Selection::Area { monitor, rect } => {
                 if let Some(image) = still(&monitor).and_then(|f| imageops::crop(&f.image, rect)) {
-                    *self.last_area.lock() = Some((monitor.id, rect));
+                    *self.last_area.lock() = Some((monitor.clone(), rect));
                     self.finish(image, monitor.scale, &monitor, source);
                 }
             }
@@ -179,7 +179,7 @@ impl Coordinator {
     /// Nur Test-Sandbox: letzten Bereich setzen, ohne Maus.
     #[cfg(feature = "dev")]
     pub fn debug_set_last_area(&self, rect: IRect) {
-        *self.last_area.lock() = Some((monitors::primary().id, rect));
+        *self.last_area.lock() = Some((monitors::primary(), rect));
     }
 
     /// Gleicher Ausschnitt wie beim letzten Mal — ohne Overlay.
@@ -187,10 +187,17 @@ impl Coordinator {
         if overlay::is_active() {
             return;
         }
-        let last = *self.last_area.lock();
-        let found = last.and_then(|(id, rect)| monitors::list().into_iter().find(|m| m.id == id).map(|m| (m, rect)));
-        let Some((monitor, rect)) = found else {
-            knips().hud.show("Noch kein Bereich aufgenommen", "dashed");
+        let last = self.last_area.lock().clone();
+        let taken_before = last.is_some();
+        // Bildschirm abgesteckt oder kleiner geworden: Einen halben Bereich nimmt Knips nicht stillschweigend auf.
+        let still_there = last.and_then(|(before, rect)| {
+            let now = monitors::current(&before)?;
+            let whole = IRect::new(0, 0, now.rect.width, now.rect.height).intersection(&rect) == Some(rect);
+            whole.then_some((now, rect))
+        });
+        let Some((monitor, rect)) = still_there else {
+            let why = if taken_before { "Den letzten Bereich gibt es auf diesem Bildschirm nicht mehr" } else { "Noch kein Bereich aufgenommen" };
+            knips().hud.show(why, "dashed");
             self.capture_interactive(false, source);
             return;
         };
@@ -298,8 +305,11 @@ impl Coordinator {
 
     pub fn pin_clipboard(&self) {
         match clipboard::get_image() {
-            Some(image) => {
-                let scale = monitors::at_cursor().scale;
+            Some((image, scale)) => {
+                // So groß, wie das Bild gemeint ist: Eine Aufnahme in Bildschirmgröße wäre mit dem Faktor des
+                // Bildschirms (200 %) nur halb so groß wie der aufgenommene Bereich. Fremde Bilder ohne Angabe
+                // sind meist Bildschirmfotos dieses Rechners.
+                let scale = scale.unwrap_or_else(|| monitors::at_cursor().scale);
                 match knips().pins.pin(Arc::new(image), scale) {
                     Ok(()) => count("pin"),
                     Err(err) => report(&err),
@@ -317,12 +327,12 @@ impl Coordinator {
             .dialog()
             .file()
             .set_title("Bild zum Bearbeiten öffnen")
-            .add_filter("Bilder", &["png", "jpg", "jpeg", "bmp", "gif"])
+            .add_filter("Bilder", &knips_core::imageops::IMAGE_EXTENSIONS)
             .blocking_pick_file();
         let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return };
         match k.store.import_image(&path) {
             Ok(item) => crate::commands::open_item(&k.app, item.id, None),
-            Err(err) => report(&err),
+            Err(err) => k.alert("Bild lässt sich nicht öffnen", &format!("{err:#}")),
         }
     }
 }

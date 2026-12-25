@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
 import { Copy, X } from "lucide-react";
 import { api, fileUrl, inTauri } from "../shared/ipc";
@@ -7,12 +7,19 @@ import "./pin.css";
 import "./mock";
 
 const MIN_WIDTH = 60;
+/** Größer als das Zehnfache wird ein Bild nicht gezogen: Der Speicher für die Fensterfläche wächst quadratisch. */
+const MAX_FACTOR = 10;
+/** Abstand der Pille zum Bildrand (`PinView.controlsInset` auf dem Mac). */
+const INSET = 8;
 
 export default function Pin({ params }: { params: string[]; query: URLSearchParams }) {
   const n = Number(params[0] ?? 0);
   const [info, setInfo] = useState<PinInfo | null>(null);
-  // Fenstermaße nachgeführt, damit schnelle Mausrad-Schritte nicht auf alten Werten aufbauen.
-  const geo = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight });
+  const [fits, setFits] = useState(true);
+  const controls = useRef<HTMLDivElement>(null);
+  /** Aufgelaufenes Mausrad: schnelle Schritte zählen zusammen, solange das Fenster noch dem letzten folgt. */
+  const wheel = useRef({ factor: 1, busy: false });
 
   useEffect(() => {
     api.pinInfo(n).then((i) => i && setInfo(i));
@@ -22,6 +29,7 @@ export default function Pin({ params }: { params: string[]; query: URLSearchPara
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       if (e.key === "Escape") close();
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") api.pinCopy(n);
     };
@@ -29,24 +37,63 @@ export default function Pin({ params }: { params: string[]; query: URLSearchPara
     return () => window.removeEventListener("keydown", onKey);
   }, [n]);
 
-  const onWheel = async (e: React.WheelEvent) => {
-    if (!inTauri || !info) return;
-    const win = getCurrentWindow();
-    if (!geo.current) {
-      const scale = await win.scaleFactor();
-      const p = (await win.outerPosition()).toLogical(scale);
-      geo.current = { x: p.x, y: p.y, w: window.innerWidth, h: window.innerHeight };
+  const ratio = info ? info.pixelHeight / Math.max(info.pixelWidth, 1) : 1;
+  /** Breite in der Größe, in der das Bild gemeint ist. */
+  const natural = info ? Math.max(1, info.pixelWidth / info.scale) : 1;
+
+  useEffect(() => {
+    let settle = 0;
+    const onResize = () => {
+      setSize({ w: window.innerWidth, h: window.innerHeight });
+      // Am Rand gezogen: Danach rastet die Höhe wieder auf das Seitenverhältnis des Bildes ein.
+      window.clearTimeout(settle);
+      if (!info || !inTauri) return;
+      settle = window.setTimeout(() => {
+        const height = window.innerWidth * ratio;
+        if (!wheel.current.busy && Math.abs(window.innerHeight - height) > 1.5) void getCurrentWindow().setSize(new LogicalSize(window.innerWidth, height));
+      }, 180);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.clearTimeout(settle);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [info, ratio]);
+
+  // Passt die Pille nicht ins Bild (sehr klein gezogen), bleibt sie weg; Esc und Doppelklick schließen weiter.
+  useLayoutEffect(() => {
+    const el = controls.current;
+    if (el) setFits(el.offsetWidth + 2 * INSET <= size.w && el.offsetHeight + 2 * INSET <= size.h);
+  }, [size, info]);
+
+  /** Größe um die Mitte ändern. Lage und Größe kommen jedes Mal frisch vom Fenster: Es kann verschoben worden sein. */
+  const zoom = async () => {
+    wheel.current.busy = true;
+    try {
+      const win = getCurrentWindow();
+      const pos = (await win.outerPosition()).toLogical(await win.scaleFactor());
+      let { x, y } = pos;
+      let w = window.innerWidth;
+      let h = window.innerHeight;
+      while (wheel.current.factor !== 1) {
+        const next = Math.min(Math.max(MIN_WIDTH, w * wheel.current.factor), Math.max(MIN_WIDTH, natural * MAX_FACTOR));
+        wheel.current.factor = 1;
+        x -= (next - w) / 2;
+        y -= (next * ratio - h) / 2;
+        w = next;
+        h = next * ratio;
+        await win.setSize(new LogicalSize(w, h));
+        await win.setPosition(new LogicalPosition(x, y));
+      }
+    } finally {
+      wheel.current.busy = false;
     }
-    const g = geo.current;
-    const factor = 1 - e.deltaY * 0.0015;
-    const w = Math.max(MIN_WIDTH, g.w * factor);
-    const h = (w * info.pixelHeight) / Math.max(info.pixelWidth, 1);
-    g.x -= (w - g.w) / 2;
-    g.y -= (h - g.h) / 2;
-    g.w = w;
-    g.h = h;
-    await win.setSize(new LogicalSize(w, h));
-    await win.setPosition(new LogicalPosition(g.x, g.y));
+  };
+
+  const onWheel = (e: React.WheelEvent) => {
+    if (!inTauri || !info) return;
+    wheel.current.factor *= Math.max(0.2, 1 - e.deltaY * 0.0015);
+    if (!wheel.current.busy) void zoom();
   };
 
   const onMouseDown = (e: React.MouseEvent) => {
@@ -56,15 +103,17 @@ export default function Pin({ params }: { params: string[]; query: URLSearchPara
   };
 
   if (!info) return null;
+  const stretched = Math.abs(size.h - size.w * ratio) > 2;
   return (
     <div className="pin" onMouseDown={onMouseDown} onWheel={onWheel}>
-      <img src={fileUrl(info.path)} alt="" draggable={false} />
-      <div className="pin-controls" onMouseDown={(e) => e.stopPropagation()}>
-        <button className="pin-btn" title="Schließen (Esc)" onClick={close}>
-          <X size={14} strokeWidth={2.4} />
+      <img className={stretched ? "free" : undefined} src={fileUrl(info.path)} alt="" draggable={false} />
+      <div ref={controls} className={"pin-controls" + (fits ? "" : " hidden")} onMouseDown={(e) => e.stopPropagation()}>
+        <span className="pin-size">{Math.round((size.w / natural) * 100)} %</span>
+        <button className="pin-btn" title="Kopieren (Strg+C)" aria-label="Kopieren" onClick={() => api.pinCopy(n)}>
+          <Copy size={12} strokeWidth={2.2} />
         </button>
-        <button className="pin-btn" title="Kopieren (Strg+C)" onClick={() => api.pinCopy(n)}>
-          <Copy size={13} strokeWidth={2.1} />
+        <button className="pin-btn" title="Schließen (Esc)" aria-label="Schließen" onClick={close}>
+          <X size={13} strokeWidth={2.4} />
         </button>
       </div>
     </div>

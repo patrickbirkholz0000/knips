@@ -27,6 +27,10 @@ pub struct Hud {
     generation: AtomicU64,
 }
 
+/// Selbsttests: gezeigte Texte.
+#[cfg(feature = "dev")]
+pub static TEST_SHOWN: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(vec![]);
+
 impl Hud {
     /// `icon`: check | text | search | error | trash | dashed | pin | copy
     pub fn show(&self, text: impl Into<String>, icon: &'static str) {
@@ -39,7 +43,10 @@ impl Hud {
         let origin = (m.work.x + (m.work.width - w) / 2, m.work.bottom() - (64.0 * m.scale) as i32 - h);
         wm::place(&window, &m, SIZE, origin);
         let _ = window.set_ignore_cursor_events(true);
-        k.emit("hud-show", HudMessage { text: text.into(), icon });
+        let text = text.into();
+        #[cfg(feature = "dev")]
+        TEST_SHOWN.lock().push(text.clone());
+        k.emit("hud-show", HudMessage { text, icon });
         let _ = window.show();
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         std::thread::spawn(move || {

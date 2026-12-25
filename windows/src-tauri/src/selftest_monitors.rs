@@ -177,6 +177,8 @@ fn windows(app: &AppHandle, check: &mut Checks, out: &Path, m: &Monitor, percent
 /// Fenster muss mit Titelleiste darauf passen.
 fn small(app: &AppHandle, check: &mut Checks, name: &str, place: IRect, out: &Path) -> Result<()> {
     let k = knips();
+    // Wie weit Windows die Skalierung zulässt, hängt von der Auflösung ab.
+    arrange(name, place, 100)?;
     let percent = *testdisplay::scales(name)?.last().context("keine Skalierung")?;
     let m = arrange(name, place, percent)?;
     println!("wenig Platz, {percent} %, {:.0}×{:.0} Punkte:", m.work_points().0, m.work_points().1);

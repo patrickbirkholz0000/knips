@@ -3,7 +3,7 @@
 param(
   [string]$Exe = "target/release/knips.exe",
   [string]$Out = "shots",
-  [string[]]$Tests = @("detect", "output", "selection", "firstshot", "capture", "record", "track", "video", "perf", "hotkeys", "hotkeyrecord", "clipboard", "import", "overlay", "telemetry", "render", "ui", "links", "nomedia", "oldwin", "sharing", "storage", "safety", "quit", "cards", "update", "screens", "sound", "audio", "monitors")
+  [string[]]$Tests = @("detect", "output", "selection", "firstshot", "capture", "record", "track", "video", "perf", "hotkeys", "hotkeyrecord", "clipboard", "import", "overlay", "telemetry", "render", "ui", "links", "nomedia", "oldwin", "sharing", "storage", "safety", "quit", "cards", "update", "screens", "soak", "sound", "audio", "monitors")
 )
 # Auswahl als eine Zeichenkette („selection firstshot ui“ oder mit Kommas), z. B. aus der CI.
 if ($Tests.Count -eq 1 -and $Tests[0] -match "[\s,]") { $Tests = $Tests[0] -split "[\s,]+" | Where-Object { $_ } }
@@ -47,7 +47,8 @@ foreach ($test in $Tests) {
   }
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $p = Start-Process -FilePath $exePath -ArgumentList $argList -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError $err
-  $done = $p.WaitForExit(240000)
+  # soak wiederholt alles oft hintereinander.
+  $done = $p.WaitForExit($(if ($test -eq "soak") { 420000 } else { 240000 }))
   $sw.Stop()
   if (-not $done) {
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue

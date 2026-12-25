@@ -36,6 +36,8 @@ mod selftest_safety;
 #[cfg(feature = "dev")]
 mod selftest_screens;
 #[cfg(feature = "dev")]
+mod selftest_soak;
+#[cfg(feature = "dev")]
 mod selftest_update;
 mod settings;
 mod store;

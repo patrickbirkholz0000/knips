@@ -960,6 +960,14 @@ pub mod testdisplay {
     }
 }
 
+pub mod testusage {
+    //! Was Knips gerade belegt (nur Selbsttest `soak` unter Windows).
+
+    pub fn now() -> crate::types::Usage {
+        crate::types::Usage::default()
+    }
+}
+
 pub mod session {
     //! Abmelden, Neustart und Herunterfahren; Änderungen an den Bildschirmen.
 

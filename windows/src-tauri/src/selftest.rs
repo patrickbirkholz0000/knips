@@ -18,7 +18,8 @@
 //! quit (Beenden und Herunterfahren mit offenen Editoren und laufender Aufnahme) — `selftest_safety.rs`;
 //! cards und screens (Karten mit der echten Maus, Wechsel von Auflösung und Skalierung) — `selftest_screens.rs`;
 //! audio (Ton in Bildschirmvideos, erzeugte Töne) — `selftest_audio.rs`; monitors (zwei Bildschirme mit verschiedener
-//! Skalierung, kleiner Bildschirm, HDR, Abstecken) — `selftest_monitors.rs`.
+//! Skalierung, hochkant, kleiner Bildschirm, HDR, Abstecken) — `selftest_monitors.rs`; soak (Dauerlauf: Es bleibt nichts
+//! liegen) — `selftest_soak.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -43,8 +44,8 @@ use crate::settings::SettingsStore;
 use crate::store::Store;
 use crate::wm;
 
-const WINDOW_TESTS: [&str; 14] =
-    ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit", "cards", "screens", "audio", "monitors"];
+const WINDOW_TESTS: [&str; 15] =
+    ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit", "cards", "screens", "audio", "monitors", "soak"];
 
 /// Kindprozess von `links`: Knips mit `knips://pin` als einzigem Argument gestartet. Nach dem Start (und
 /// einer Pause, in der eine verspätete zweite Meldung ankäme) muss genau ein Aufruf angekommen sein.
@@ -1809,6 +1810,7 @@ pub fn after_setup(app: &AppHandle) {
             "screens" => crate::selftest_screens::screens(&app, &out),
             "audio" => crate::selftest_audio::audio(&app, &out),
             "monitors" => crate::selftest_monitors::monitors(&app, &out),
+            "soak" => crate::selftest_soak::soak(&app),
             "startlink" => start_link_result(),
             _ => Ok(()),
         };

@@ -17,8 +17,8 @@ image.workspace = true
 
 [features]
 default = []
-# Testbild, simulierte Eingaben und Bildschirm-Umbau (`sample`, `testinput`, `testdisplay`) unter Windows — nur für
-# Selbsttests (Feature `dev` der App). Die Attrappe für andere Systeme hat sie immer.
+# Testbild, simulierte Eingaben, Bildschirm-Umbau und Verbrauch (`sample`, `testinput`, `testdisplay`, `testusage`) unter
+# Windows — nur für Selbsttests (Feature `dev` der App). Die Attrappe für andere Systeme hat sie immer.
 dev = []
 
 [target.'cfg(windows)'.dependencies]

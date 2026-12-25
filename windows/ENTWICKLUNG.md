@@ -47,6 +47,11 @@ setzt `<html data-theme>` in jedem Fenster — Fenster, die ihn beim Start lesen
 (auch Einwilligung und Link-Rückfrage). `src/shared/theme.css`: Grundschrift, Papier, Tinte, Fokusrahmen; die alten
 Namen (`--ink`, `--accent`, `--panel` …) sind nur noch Aliase auf `--k-*`.
 
+**Größe und Lage der Fenster** (`wm::open`): auf dem Bildschirm mit der Maus, höchstens 90 % seines Arbeitsbereichs, auch die
+Mindestgröße. Auf 1080p bei 175 % oder 1366 × 768 bei 125 % bleiben keine 570 Punkte in der Höhe; dort ragten die Einstellungen
+früher unten hinaus. Unter 620 Punkten Höhe rückt ihre Seitenleiste enger zusammen, damit alle Bereiche ohne Scrollen zu sehen sind.
+Fenster immer über `wm::present` (nach vorn) oder `wm::show` zeigen, nie mit `window.show()` allein (siehe „Bildschirmübertragungen“).
+
 Gemeinsame Bausteine in `src/shared/ui` (`index.tsx` + `ui.css`, Präfix `k-`): `Switch` (Königsblau), `Segmented`,
 `Select`, `Checkbox`, `Button` (`primary` Tinte / `secondary` / `text`), `KeyCap` und `Keys` (Kürzel-Text →
 Tastenkappen in Mono), `Overline` (Mono-Versalien), `Card`, `Section` (Titel 17 + Karte + Satz), `Row` (Titel,
@@ -99,22 +104,29 @@ Alle zusammen: `scripts/selftest.ps1` (macht die CI). Nur einige in der CI, ohne
 | `clipboard` | echte Zwischenablage: Bild verzögert anbieten (PNG/JPEG) und zurücklesen; privates Kopieren (nach der Aufnahme) vom Verlauf/Cloud ausgeschlossen und trotzdem einfügbar; die neue Fassung einer Aufnahme ersetzt ihr Bild (bleibt privat), Inhalt eines anderen Programms und späterer eigener Text bleiben unberührt; `flush` liefert angekündigte Bilder vor dem Beenden aus; die Auflösung kommt mit: im eigenen Bild, für ein fremdes Programm (PowerShell liest 144 dpi) und aus einem fremden PNG bzw. einer Bilddatei — nur für die CI |
 | `cards` | Karten mit der echten Maus: die Fläche öffnet, jeder Knopf tut nur das Seine, in beiden Spalten; fehlt die Datei, sagt Knips das statt „Kopiert“; Kopieren aus dem Verlauf; „Alle schließen“ — nur für die CI |
 | `screens` | Wechsel der Auflösung und der Skalierung bei laufendem Knips (stellt den Bildschirm um und danach zurück): Karten rücken nach, ein Pin kommt zurück, ein offenes Overlay bricht ab, ein Scroll-Screenshot ist gespeichert, „Letzter Bereich“ sagt, wenn es ihn nicht mehr gibt; Vollbild-Aufnahme läuft weiter, eine Bereichs-Aufnahme endet mit Meldung und ist gespeichert; ein 701 × 501 großer Bereich ist im Video Punkt für Punkt der Bildschirm; bei 150 % und 125 % Karten, Klicks, Editor, Aufnahme und Video. Bilder `karten-*.png`, `editor-150.png`, `menu-150.png` — nur für die CI |
+| `soak` | Dauerlauf: Aufnahmen, Auswahl, Texterkennung, Pins, Menü, Einstellungen, Verlauf, Editoren, Scroll-Screenshots und Videos laufen je oft hintereinander. Handles, Zeichenobjekte, Threads und Speicher (auch der von WebView2) dürfen in der zweiten Hälfte nicht weiter wachsen; alle Werte stehen im Log — nur für die CI |
 | `telemetry` | Nutzungsstatistik gegen einen lokalen Server (127.0.0.1): in Sandbox/CI aus, ohne Zustimmung nichts, Zustimmung → Ereignisse → Senden (Nutzlast, Erlaubt-Liste, Deckel 10000) → Zähler zurückgesetzt, Fehler behält Zähler, Widerruf löscht Kennung + Zähler; Nutzlast als `telemetry-payload.json` |
 | `render` | Renderer der Oberfläche — gleiche Dokumente wie `SelfTest.render` auf dem Mac (Vergleich: `tests/vergleich/mac-render-*.png`) |
 | `ui` | alle Fenster mit Beispieldaten, je ein Bild, auch `einwilligung.png`, `link-rueckfrage.png` und Allgemein/Datenschutz/Über Knips nach unten gescrollt (`…-unten.png`); Einstellungen (alle 9 Bereiche, Start mit Bereit-Check), Einwilligung, Link-Rückfrage und Verlauf zusätzlich dunkel (`…-dunkel.png`), je Fenster `data-theme` passend zur Einstellung; danach keine der gezeigten Aufnahmen im WebView2-Profil (`EBWebView`), Diagnose mit einem Fenster ohne InPrivate. Maßstab ist `../docs/design.md`; Mac-Vergleichsbilder liefern die Selbsttests der Mac-App |
 | `links` | Rückfrage vor knips://fullscreen/last/record (wie `links` auf dem Mac): immer erst Rückfrage, weiterer Link verfällt, Esc/Schließen/Abbrechen = nichts, Aufnehmen erst nach der Schutzzeit (Rust und Oberfläche), gehaltene ⏎ / Wiederholungen / ⏎ ohne Loslassen / ⏎ direkt nach Tippen bestätigen nichts, Stoppen und eigener Weg direkt; jede Aufnahme trägt die Quelle „Link“; Absender in der Rückfrage (zweiter Start aus der eigenen EXE → „Knips“); „Text kopieren?“ mit Vorschau: erst „Kopieren“ legt den Text ab, Abbrechen nichts; zweiter Start (`app::second_instance` → Deep-Link-Plugin) und Erststart mit `knips://pin` (Kindprozess) je genau ein Aufruf. Aufnehmen und Kopieren sind durch Listen ersetzt (`links::Effects`), nimmt nie auf. Bilder: `link-rueckfrage-*.png`, `link-text-kopieren*.png` |
-| `nomedia` | Windows N/KN ohne Media Feature Pack (simuliert, `KNIPS_TEST_NO_MEDIA`): Importtabelle der knips.exe (mfplat/mfreadwrite/mf nur verzögert), alle Videofunktionen melden den Hinweis statt abzustürzen, Video-Kürzel zeigt Hinweis statt Auswahl, Screenshot geht; Bilder `einstellungen-aufnahme-ohne-media.png`, `menu-ohne-media.png` |
+| `nomedia` | Windows N/KN ohne Media Feature Pack (simuliert, `KNIPS_TEST_NO_MEDIA`): Importtabelle der knips.exe (mfplat und mfreadwrite nur verzögert, sonst nichts von Media Foundation), alle Videofunktionen melden den Hinweis statt abzustürzen, Video-Kürzel zeigt Hinweis statt Auswahl, Screenshot geht; Bilder `einstellungen-aufnahme-ohne-media.png`, `menu-ohne-media.png` |
 | `oldwin` | Windows vor 10 2004 (simuliert, `KNIPS_TEST_OLD_WINDOWS`): kein `WDA_EXCLUDEFROMCAPTURE`, eigene Fenster für das Standbild verhüllt (`DWMWA_CLOAK`, nicht ausgeblendet), Standbild zeigt dort, was dahinter liegt (Vergleich mit einem Bild ohne die Einstellungen), danach wieder sichtbar; Aufnahmerahmen ohne Ausschluss |
 | `firstshot` | das allererste Standbild eines frischen Prozesses über einer Testfläche mit Farbbalken (nur GDI): Kindprozess ohne App (`firstshot-roh`: erstes `freeze`, rohe Meldungen frischer Desktop-Duplication-Sitzungen, auch bei bewegtem Zeiger), derselbe mit simulierter leerer erster Meldung (`KNIPS_TEST_DDA_EMPTY_FIRST`: wird verworfen, Bild stimmt trotzdem), dann zweimal der Weg der Druck-Taste in der App (`Coordinator::perform` → Standbild → Overlay): Standbild zeigt 8/8 Balken, und eine zweite Sitzung fotografiert den Bildschirm, während das Overlay erscheint (im Test nicht ausgeschlossen) — nur abgedunkelt, nie schwarz; dazu das Overlay offscreen aus dem ersten Standbild. Nur ohne Nutzer (CI) |
-| `sharing` | Knips-Fenster in Bildschirmübertragungen (Ausschluss wie in der echten App): Einstellungen, Karte, Menü, Pin für andere Apps sichtbar, Einblendung und Leisten ausgeschlossen; ein Bildschirmbild (wie Discord/OBS) zeigt die Einstellungen; Wartezeit des Ausschlusses gemessen; eigenes Standbild ohne Knips-Fenster, dabei auf dem Bildschirm unverändert; Schalter „In Bildschirmübertragungen verbergen“ über die Oberfläche (an: alle Fenster sofort aus, auch neue; aus: wieder sichtbar); verborgenes Menü und verborgene Leisten liegen nach einem Standbild bzw. ohne Ausschluss nicht im Bild; Videoaufnahme bis zum Countdown: Karten weg, Menü zu, Fenster aus dem Video, danach zurück. Bilder `einstellungen-datenschutz-uebertragung.png`, `sharing-*.png` (Bildschirmbilder) |
+| `sharing` | Knips-Fenster in Bildschirmübertragungen (Ausschluss wie in der echten App): Einstellungen, Karte, Menü, Pin für andere Apps sichtbar, Einblendung und Leisten ausgeschlossen; ein Bildschirmbild (wie Discord/OBS) zeigt die Einstellungen; Wartezeit des Ausschlusses gemessen; eigenes Standbild ohne Knips-Fenster, dabei auf dem Bildschirm unverändert; Schalter „In Bildschirmübertragungen verbergen“ über die Oberfläche (an: alle Fenster sofort aus, auch neue; aus: wieder sichtbar); verborgene Fenster (Menü, Leisten) bleiben ausgeschlossen, bis sie erscheinen, und liegen nie im Bild; eine Karte, die während eines Standbilds erscheint, fehlt darin; Videoaufnahme bis zum Countdown: Karten weg, Menü zu, Fenster aus dem Video, danach zurück. Bilder `einstellungen-datenschutz-uebertragung.png`, `sharing-*.png` (Bildschirmbilder) |
 | `update` | automatische Aktualisierung gegen einen lokalen Feed (127.0.0.1, Testkanal), installiert nichts: Regeln (ohne Testkanal nie, Weitergabe nur HTTPS), gleiche/ältere Version → nichts, veränderte Datei, fremder Schlüssel, Version passt nicht zur Signatur → verworfen, richtig signiert → geladen und bereit (Zwischenspeicher), kein zweiter Download, automatisch höchstens einmal am Tag und nie mit ausgeschalteter Einstellung, „Jetzt suchen“ über Thread und Knopf, Installieren gesperrt bei Aufnahme/Scroll/Speichern/offenen Editoren (Knöpfe in Menü und Einstellungen nennen den Grund), Zwischenspeicher nach Neustart (verändert → verworfen). Bilder `einstellungen-about-update[-dunkel].png`, `menu-update.png`. Echte Installation: `scripts/update-test.ps1` (siehe „Automatische Aktualisierung“) |
 | `storage` | Umzug aus dem Installationsordner (bis 1.0.0) an den Ort der App-Kennung, Zwischendateien (Start: alles, regelmäßig: nur Altes, Pins bleiben), Video-Vorschaubilder gehen mit Löschen/„Originale löschen“, Ablauf nach der Frist (geöffnete bleiben), Papierkorb-Erkennung (lokal ja, `\\localhost\C$` nein); in der CI der Druck-Tasten-Vermerk in `HKCU\Software\Knips` |
-| `safety` | Es geht nichts verloren (ohne Fenster, läuft auch in der Attrappe): Ablageordner weg → `Bilder\Knips` mit Hinweis, beide weg → Aufnahme bleibt in Knips unter ihrem Namen, wird einmal erklärt, verfällt nicht und kommt von selbst in den Ordner, sobald er wieder da ist (die zensierte Fassung, nicht das Original); Ordner verschwindet vor dem Speichern im Editor; Absturz mittendrin (Eintrag ohne Datei, Original ohne oder mit zerrissenem Eintrag, halb gelöscht, abgelaufen, schon bearbeitet → bleibt unberührt); Löschen, während die Datei noch ausweicht; unlesbare Einstellungen. Unter Windows dazu Videos, Ablage auf einem zweiten Laufwerk, eine Datei, die ein anderes Programm festhält (Fehler, alte Fassung bleibt; kurz festgehalten → klappt trotzdem) und die Videogrößen, die der H.264-Encoder annehmen muss, auch von sehr kleinen Bereichen |
+| `safety` | Es geht nichts verloren (ohne Fenster, läuft auch in der Attrappe): Ablageordner weg → `Bilder\Knips` mit Hinweis, beide weg → Aufnahme bleibt in Knips unter ihrem Namen, wird einmal erklärt, verfällt nicht und kommt von selbst in den Ordner, sobald er wieder da ist (die zensierte Fassung, nicht das Original); Ordner verschwindet vor dem Speichern im Editor; Absturz mittendrin (Eintrag ohne Datei, Original ohne oder mit zerrissenem Eintrag, halb gelöscht, abgelaufen, schon bearbeitet → bleibt unberührt); Löschen, während die Datei noch ausweicht; unlesbare Einstellungen; eine Aufnahme steht nie in der Liste, bevor ihr Schreiben angemeldet ist (zwölf große Bilder nacheinander, ein zweiter Thread fragt laufend nach); Originale bleiben nur kurz im Speicher. Unter Windows dazu Videos, Ablage auf einem zweiten Laufwerk, eine Datei, die ein anderes Programm festhält (Fehler, alte Fassung bleibt; kurz festgehalten → klappt trotzdem) und die Videogrößen, die der H.264-Encoder annehmen muss, auch von sehr kleinen Bereichen |
 | `quit` | Beenden und Herunterfahren (echte Fenster und Maus, beendet nicht wirklich: `quit::TEST_LEFT`): Bild-Editor mit frischem Zensurbalken speichert und schließt sich, Video-Editor fragt (Abbrechen → Knips läuft weiter, Speichern, Verwerfen), laufende Aufnahme und Scroll-Screenshot werden abgeschlossen, festgehaltene Datei → Meldung, Knips und Editor bleiben offen; dasselbe über `WM_QUERYENDSESSION` (`session::test::query`) mit Zeiten und Grund; Abschluss im letzten Moment und Rettung beim nächsten Start; Platte fast voll vor und während einer Aufnahme; kleine Bereiche (zu schmale lehnt Knips ab, 400 × 20 wird ein Video). Bild `beenden-rueckfrage-video.png` |
-| `audio` | Ton im Video (nur Windows). Mit erzeugten Tönen auf jedem Rechner: Mikrofon und Computerton gemischt in einer Spur, auf 5 ms am Bild, auch im gekürzten Export und wenn der Hardware-Encoder nach drei Bildern aufgibt; nur Mikrofon, nur Computerton, keins von beidem; Symbole in der Leiste (`leiste-ton.png`), Hinweis und Erklärung ohne Mikrofon. Mit echten Geräten nur in der CI: `scripts/sound-card.ps1` richtet eine virtuelle Soundkarte ein, ein zweiter Prozess (`--selftest ton`) spielt einen Dauerton und zu jeder vollen Sekunde der Systemuhr einen Schlag. Geprüft werden „alles außer Knips“, das Ausgabegerät (Weg unter Windows 10) und das Mikrofon: richtiger Ton, keine Aussetzer oder Sprünge, Schläge zur richtigen Zeit im Video; dazu verweigerter Mikrofonzugriff |
+| `audio` | Ton im Video mit erzeugten Tönen (nur Windows): Mikrofon und Computerton gemischt in einer Spur, auf 5 ms am Bild, auch im gekürzten Export und wenn der Hardware-Encoder nach drei Bildern aufgibt; nur Mikrofon, nur Computerton, keins von beidem; Symbole in der Leiste (`leiste-ton.png`), Hinweis und Erklärung ohne Mikrofon; mit Soundkarte auch verweigerter Mikrofonzugriff |
+| `sound` | Ton von echten Geräten, ohne Fenster — nur in der CI: `scripts/sound-card.ps1` richtet eine virtuelle Soundkarte ein, ein zweiter Prozess (`--selftest ton`) spielt einen Dauerton und zu jeder vollen Sekunde der Systemuhr einen Schlag. „Alles außer Knips“, das Ausgabegerät (Weg unter Windows 10) und das Mikrofon: richtiger Ton, keine Aussetzer oder Sprünge, Ton endet mit dem Bild, Schläge zur richtigen Zeit im Video. Eigener Prozess, weil Windows sich ein Nein fürs Mikrofon bis zum Programmende merkt |
+| `monitors` | Zweiter Bildschirm mit eigener Skalierung und HDR — nur in der CI, `scripts/second-screen.ps1` richtet einen virtuellen ein: erst rechts (1080p, 150 %), dann links oberhalb mit negativen Koordinaten (1440p, 125 %), dann hochkant (1440 × 2560, um 90° gedreht). Karten, Editor, Einblendung, Menü, Pins und Einstellungen dort in richtiger Größe und scharf, auch nach dem Ziehen auf den anderen; Bereich, Fenster, ganzer Bildschirm, „Letzter Bereich“, Scroll-Screenshot und Videos zeigen Punkt für Punkt, was dort steht. Bei 175 % passen alle Fenster (`klein-*.png`). Mit HDR stimmen alle Farben, auch wenn es während einer Aufnahme aus- und angeht. Abgesteckt: Aufnahme endet und ist gespeichert, Karten und Pins kommen auf den anderen, „Letzter Bereich“ fragt neu; wieder angesteckt geht alles weiter |
 
 Aktualisierung von Ende zu Ende: `scripts/update-test.ps1` (nur CI, installiert wirklich; Schritt „Aktualisierung
 (Ende zu Ende)“ in `windows.yml`, einzeln mit `-f selbsttests=update`).
+
+Geräte, die es auf den Rechnern von GitHub nicht gibt, legen `scripts/sound-card.ps1` (VB-CABLE) und `scripts/second-screen.ps1`
+(Virtual Display Driver) an, gemeinsamer Teil `scripts/ci-driver.ps1`: Pakete in festem Stand, Prüfsumme verglichen, nur mit
+`GITHUB_ACTIONS`. Lässt sich eines nicht einrichten, steht im Lauf eine Warnung, und der Test prüft, was ohne geht.
 
 Deinstallation: `scripts/uninstall-test.ps1 -Setup <…-setup.exe>` (nur CI, verändert das Benutzerprofil) —
 installiert still, startet einmal (Umzug, Aufräumen), deinstalliert ohne und mit „App-Daten löschen“
@@ -347,6 +359,21 @@ Auflösung, Skalierung, Dock und Beamer ändern sich bei laufendem Knips. `sessi
 - „Letzter Bereich“ gilt nur, solange der ganze Bereich noch auf einen Bildschirm passt. Sonst sagt Knips das und öffnet die
   Auswahl.
 - Bekommt ein Scroll-Screenshot 3 s lang kein Bild mehr (Bildschirm weg, gesperrt), speichert er, was er hat, mit Hinweis.
+- Ist der Bildschirm weg, der gerade aufgenommen wird, endet die Aufnahme und ist gespeichert (`Recording::screens_changed`). Auf das
+  Ereignis `Closed` von Graphics Capture ist dabei kein Verlass: Beim Abmelden („Nur PC-Bildschirm“, Win+P) kam es nicht, und die
+  Aufnahme lief ohne neues Bild weiter.
+- Gewöhnliche Fenster legt Windows 11 beim Abstecken selbst in die Taskleiste und holt sie beim Anstecken zurück.
+
+## HDR
+
+Auf einem Bildschirm mit HDR mischt Windows in linearem Licht (scRGB) und zeigt gewöhnliche Inhalte heller an als 1,0, je nach
+Regler „Helligkeit von SDR-Inhalten“. Als 8-Bit-Bild fotografiert, schneidet Windows alles darüber ab: Helle Flächen laufen zu Weiß
+zusammen, Farben verblassen. Knips nimmt dort deshalb in 16-Bit-Gleitkomma auf und rechnet selbst zurück (`knips_core::hdr`): Was ein
+Programm in gewöhnlichen Farben gezeichnet hat, kommt mit denselben Zahlen heraus. Helleres als Weiß wird Weiß bzw. die hellste Farbe
+mit demselben Ton.
+
+Das gilt für Standbilder, Fenster, Scroll-Screenshots und Videos. `win/hdr.rs` fragt je Bildschirm, ob HDR an ist und wie hell
+gewöhnliche Inhalte sind. Während einer Aufnahme behält `hdr::Watch` das im Blick: Spiele schalten HDR beim Start ein.
 
 ## Kürzel (Windows-Standard)
 
@@ -480,6 +507,9 @@ Bis 1.0.0 lagen die Originale im Installationsordner und die Einstellungen in `%
   sofort auch offene (`wm::apply_capture_policy_all`), etwa damit unzensierte Originale im Editor nicht im Stream
   landen. In der Test-Sandbox bleibt alles sichtbar (Selbsttests fotografieren die Fenster), außer im Test
   `sharing` (`wm::set_sandbox_exclusion`).
+  Ein verborgenes Fenster bleibt ausgeschlossen, bis es erscheint: Hebt man das vorher auf, liegt es manchmal als weiße Fläche im
+  Bildschirmbild. Deshalb zeigen `wm::show` und `wm::present` das Fenster zuerst und stellen dann ein, was gilt. Solange ein
+  Standbild entsteht (`STILLS`), sind alle Fenster ausgeschlossen, auch eines, das genau dann erscheint.
 - **WebView2:** Alle Fenster laufen InPrivate (`wm::Spec::incognito`) — Originale, Vorschaubilder und
   Videos, die über das Asset-Protokoll geladen werden (Tauri schickt kein `Cache-Control`), landen nicht
   im Festplatten-Cache von `EBWebView`. Folge: `localStorage` gilt nur bis zum Beenden.
@@ -548,8 +578,8 @@ deren Kanten keine Vielfachen von 16 sind, kamen gestaucht aus dem Export.
 
 ## Windows-Ausgaben und ältere Versionen
 
-- **N/KN ohne Media Feature Pack:** Media Foundation fehlt. `knips.exe` lädt `mfplat.dll`, `mfreadwrite.dll`
-  und `mf.dll` deshalb verzögert (`src-tauri/build.rs`: `/DELAYLOAD` + `delayimp.lib`); `media::available()`
+- **N/KN ohne Media Feature Pack:** Media Foundation fehlt. `knips.exe` lädt `mfplat.dll` und `mfreadwrite.dll`
+  deshalb verzögert (`src-tauri/build.rs`: `/DELAYLOAD` + `delayimp.lib`), `mf.dll` gar nicht; `media::available()`
   prüft sie per `LoadLibraryExW` im Systemordner, `util::enter()` vor jeder MF-Funktion (ein Aufruf ohne DLL
   würde den Prozess beenden). Ohne MF: Video-Kürzel/Menü zeigen den Hinweis „Media Feature Pack“ mit Knopf
   `ms-settings:optionalfeatures`, Einstellungen → Bildschirmaufnahme ebenso, Video-Editor/Export melden ihn
@@ -568,7 +598,8 @@ deren Kanten keine Vielfachen von 16 sind, kamen gestaucht aus dem Export.
   dort gesperrt (`captureExclusionSupported`).
   `SetIsCursorCaptureEnabled` (ab 2004) und `SetIsBorderRequired` (ab Windows 11) sind optional.
 - **Mikrofon:** Windows fragt bei Desktop-Apps nicht nach. Ist der Zugriff aus, sagt es die Einblendung beim Start, und der
-  Dialog nach dem Speichern führt mit einem Knopf zu den Datenschutz-Schaltern (`ms-settings:privacy-microphone`).
+  Dialog nach dem Speichern führt mit einem Knopf zu den Datenschutz-Schaltern (`ms-settings:privacy-microphone`). Ein Nein gilt, bis
+  das Programm neu startet (in der CI gemessen), deshalb rät der Dialog dazu, Knips nach dem Erlauben neu zu öffnen.
 - **Abstürze:** Panic-Hook (`crash.rs`) schreibt Thread, Stelle und Rückverfolgung ins Log; Wächter setzen
   „Overlay aktiv“, „Overlay wird vorbereitet“ und den Aufnahme-Zustand auch nach einem Panic zurück.
 
@@ -578,6 +609,12 @@ deren Kanten keine Vielfachen von 16 sind, kamen gestaucht aus dem Export.
   4K ~0,1 s). Kam „Fertig“ genau dann, fand `finish` nichts und der ganze Screenshot ging still verloren (bis 1.0.2).
   `knips_core::stitch::Handoff` (Kern-Tests) merkt sich das: Der Aufnahme-Thread bekommt beim Zurückgeben
   `Returned::Save` und speichert selbst. Sitzungsnummern halten Nachzügler aus der nächsten Sitzung heraus.
+- **Aufnahme in der Liste = Schreiben angemeldet:** `Store::add_image` ruft `begin_write`, bevor der Eintrag in die Liste kommt.
+  Andersherum fand, wer gleich danach „Kopieren“, „Öffnen“ oder „Ziehen“ wählte, nichts, worauf er warten könnte, und griff nach
+  einer Datei, die es noch nicht gab (`selftest_safety::listed_and_written`).
+- **Originale im Speicher:** Die letzten vier behält Knips eine Minute lang, damit der Editor sofort da ist, danach gibt ein eigener
+  Thread sie frei (`Store::remember`). Bis 1.0.2 räumte erst das nächste Öffnen auf, und nach vier Aufnahmen eines 4K-Bildschirms
+  blieben 130 MB belegt.
 - **Dateinamen:** `Store::unique_output_path` reserviert den Namen unter derselben Sperre, unter der es ihn sucht —
   zwei Aufnahmen in derselben Sekunde (zwei Threads) bekämen sonst denselben Namen.
 - **Ein Standbild zur Zeit:** „Ganzer Bildschirm“ und „Letzter Bereich“ laufen ohne Overlay; ein zweiter Auslöser
@@ -613,10 +650,10 @@ deren Kanten keine Vielfachen von 16 sind, kamen gestaucht aus dem Export.
   mit Desktop-Bild (`DdaFrame::has_image`, auch `Dda::grab` für Scroll-Screenshots), wartet höchstens 300 ms und
   nimmt sonst Graphics Capture; ein ganz schwarzes Bild (`Brightness::is_blank`) gilt nur, wenn auch Graphics
   Capture nichts anderes zeigt. `capture::freeze_notes` hält fest, was geschah (Selbsttest `firstshot`).
-- `SetWindowDisplayAffinity(WDA_NONE)` gleich nach dem Anlegen auf ein noch verborgenes Web-Fenster (vorgewärmtes
-  Menü) ließ es als weiße Fläche oben links im Bildschirmbild erscheinen (CI, Selbsttest `sharing`).
-  `capture::exclude_from_capture` setzt den Wert deshalb nur, wenn er sich ändert; neue Fenster stehen schon auf
-  `WDA_NONE`. Wechsel später (Ausschluss an/aus, auch bei verborgenen Fenstern) sind unauffällig.
+- `SetWindowDisplayAffinity(WDA_NONE)` auf ein verborgenes Web-Fenster (vorgewärmtes Menü, Leisten) lässt es manchmal als weiße
+  Fläche oben links im Bildschirmbild erscheinen, für alle, die gerade zusehen (CI, Selbsttest `sharing`, etwa in jedem vierten
+  Lauf). `capture::exclude_from_capture` hebt den Ausschluss deshalb nur bei sichtbaren Fenstern auf und setzt den Wert nur, wenn er
+  sich ändert.
 - Auswahl-Overlay: Was in ein noch nie gezeigtes Fenster gezeichnet wird, kann verloren gehen, und bis zum ersten
   `WM_PAINT` wäre es schwarz. `create_overlay` zeigt die Fenster deshalb verhüllt (`DWMWA_CLOAK`), zeichnet das
   erste Bild und enthüllt sie dann.

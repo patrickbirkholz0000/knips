@@ -83,9 +83,12 @@ struct Inner {
     /// Letzter Schreibvorgang je Aufnahme; der nächste wartet darauf.
     writes: HashMap<Id, Done>,
     pending: HashMap<Id, usize>,
-    /// Zuletzt aufgenommene Originale im Speicher — der Editor öffnet sie ohne Umweg über die Platte.
+    /// Zuletzt aufgenommene Originale im Speicher — der Editor öffnet sie ohne Umweg über die Platte. Eine Minute nach der
+    /// letzten Aufnahme gibt `forget_later` sie frei.
     memory: VecDeque<(Id, Arc<RgbaImage>)>,
     memory_until: Option<Instant>,
+    /// Nur Selbsttests: kürzer als eine Minute.
+    memory_for: Option<Duration>,
     /// Dateinamen, die vergeben, aber noch nicht geschrieben sind.
     reserved: HashSet<PathBuf>,
     /// Aufnahmen, deren Datei noch nicht liegt: Ihr Eintrag auf der Platte zeigt solange auf das Original.
@@ -250,7 +253,7 @@ impl Store {
             let mut inner = self.inner.lock();
             insert(&mut inner.items, item.clone());
             inner.unplaced.insert(id);
-            remember(&mut inner, id, image.clone());
+            self.remember(&mut inner, id, image.clone());
         }
         // Original verlustfrei in voller Auflösung; bei gleicher Ausgabe dieselben Daten wiederverwenden. Nie die
         // Ausgabe „Automatisch“: Sie reduziert die Farben oder verkleinert.
@@ -440,13 +443,45 @@ impl Store {
     }
 
     pub fn memory_image(&self, id: Id) -> Option<Arc<RgbaImage>> {
-        let mut inner = self.inner.lock();
-        // Nach einer Minute zählt der Zeitvorteil nicht mehr — dann lädt der Editor von der Platte.
-        if inner.memory_until.is_some_and(|t| Instant::now() > t) {
-            inner.memory.clear();
-            inner.memory_until = None;
+        self.inner.lock().memory.iter().find(|(i, _)| *i == id).map(|(_, img)| img.clone())
+    }
+
+    /// Ein 4K-Original belegt ~33 MB — höchstens 4 im Speicher. Nach einer Minute ohne neue Aufnahme zählt der Zeitvorteil
+    /// nicht mehr, dann lädt der Editor von der Platte. Knips läuft wochenlang im Hintergrund, deshalb gibt ein eigener
+    /// Thread sie frei: Räumte erst der nächste Zugriff auf, blieben nach vier Aufnahmen 130 MB belegt.
+    fn remember(self: &Arc<Self>, inner: &mut Inner, id: Id, image: Arc<RgbaImage>) {
+        inner.memory.retain(|(i, _)| *i != id);
+        inner.memory.push_front((id, image));
+        inner.memory.truncate(4);
+        let waiting = inner.memory_until.replace(Instant::now() + inner.memory_for.unwrap_or(Duration::from_secs(60))).is_some();
+        if waiting {
+            return;
         }
-        inner.memory.iter().find(|(i, _)| *i == id).map(|(_, img)| img.clone())
+        let store = Arc::downgrade(self);
+        std::thread::spawn(move || loop {
+            let Some(store) = store.upgrade() else { return };
+            let left = {
+                let mut inner = store.inner.lock();
+                let left = inner.memory_until.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()));
+                if left.is_zero() {
+                    inner.memory.clear();
+                    inner.memory_until = None;
+                    return;
+                }
+                left
+            };
+            drop(store);
+            std::thread::sleep(left);
+        });
+    }
+
+    #[cfg(feature = "dev")]
+    pub fn debug_remember_for(&self, time: Duration) {
+        let mut inner = self.inner.lock();
+        inner.memory_for = Some(time);
+        // Wer noch die volle Minute wartet, zählt nicht mehr: Die nächste Aufnahme beginnt neu.
+        inner.memory.clear();
+        inner.memory_until = None;
     }
 
     /// Original laden: aus dem Speicher, sonst von der Platte (wartet auf laufende Schreibvorgänge).
@@ -1141,14 +1176,6 @@ fn default_name(item: &CaptureItem) -> String {
 fn insert(items: &mut Vec<CaptureItem>, item: CaptureItem) {
     let at = items.iter().position(|i| i.created_at <= item.created_at).unwrap_or(items.len());
     items.insert(at, item);
-}
-
-/// Ein 4K-Original belegt ~33 MB — höchstens 4 im Speicher, eine Minute lang.
-fn remember(inner: &mut Inner, id: Id, image: Arc<RgbaImage>) {
-    inner.memory.retain(|(i, _)| *i != id);
-    inner.memory.push_front((id, image));
-    inner.memory.truncate(4);
-    inner.memory_until = Some(Instant::now() + Duration::from_secs(60));
 }
 
 fn display_name(path: &Path) -> String {

@@ -1,5 +1,6 @@
 //! Selbsttest `monitors` (Feature `dev`, nur auf Rechnern ohne Nutzer: stellt die Bildschirme um). Ein zweiter Bildschirm mit
-//! eigener Skalierung liegt rechts vom ersten, dann links oberhalb (negative Koordinaten), bekommt HDR und wird abgesteckt.
+//! eigener Skalierung liegt rechts vom ersten, dann links oberhalb (negative Koordinaten), steht hochkant, bekommt HDR und wird
+//! abgesteckt.
 //! Karten, Auswahl, Fenster, Aufnahmen und Farben müssen dort so stimmen wie auf dem ersten. In der CI richtet ihn
 //! `scripts/second-screen.ps1` ein, ohne zweiten Bildschirm gibt es nichts zu prüfen.
 
@@ -79,11 +80,16 @@ pub fn monitors(app: &AppHandle, out: &Path) -> Result<()> {
     });
     let mut check = Checks::default();
     let right = IRect::new(first.rect.right(), 0, 1920, 1080);
-    for (place, rect, percent) in [("rechts", right, 150), ("links oberhalb", IRect::new(-2560, -200, 2560, 1440), 125)] {
+    // Der dritte steht hochkant: Gedrehte Bildschirme nimmt Knips auf einem anderen Weg auf (Graphics Capture, `Dda::open`).
+    for (place, rect, percent) in [
+        ("rechts", right, 150),
+        ("links oberhalb", IRect::new(-2560, -200, 2560, 1440), 125),
+        ("links hochkant", IRect::new(-1440, -600, 1440, 2560), 125),
+    ] {
         println!("{place}, {}×{}, {percent} %:", rect.width, rect.height);
         let m = arrange(&name, rect, percent)?;
         check.ok("beide Bildschirme an ihrem Platz", monitors::list().len() == 2 && monitors::primary().rect == first.rect, format!("{:?}", monitors::list().iter().map(|m| (m.rect, m.work, m.scale)).collect::<Vec<_>>()));
-        windows(app, &mut check, out, &m, percent)?;
+        windows(app, &mut check, out, &m, &format!("{percent}{}", if rect.height > rect.width { "-hochkant" } else { "" }))?;
         captures(app, &mut check, &m)?;
         recordings(app, &mut check, &m)?;
     }
@@ -110,7 +116,7 @@ fn ratio(window: &WebviewWindow) -> Result<f64> {
 }
 
 /// Karten, Editor, Einblendung, Menü, angepinntes Bild und Einstellungen auf dem zweiten Bildschirm.
-fn windows(app: &AppHandle, check: &mut Checks, out: &Path, m: &Monitor, percent: u32) -> Result<()> {
+fn windows(app: &AppHandle, check: &mut Checks, out: &Path, m: &Monitor, name: &str) -> Result<()> {
     let k = knips();
     let on = |x: i32, y: i32| (m.rect.x + x, m.rect.y + y);
     testinput::move_to(on(500, 400).0, on(500, 400).1);
@@ -118,7 +124,7 @@ fn windows(app: &AppHandle, check: &mut Checks, out: &Path, m: &Monitor, percent
     let cards = show_cards(app, &items, m)?;
     let want = grid::panel_size(2, k.cards.state().rows);
     check.ok("Karten in seiner Ecke und Größe", inside(&cards, m.work) && close_to(points(&cards, m)?, want), format!("{:?} in {:?}, erwartet {want:?} Punkte", area(&cards)?, m.work));
-    shoot(app, cards.label(), out, &format!("karten-{percent}.png"))?;
+    shoot(app, cards.label(), out, &format!("karten-{name}.png"))?;
     click_on(&cards, &card(&items[1], ""), (0.5, 0.07))?;
     let editor = opened(app, "editor-").context("kein Editor")?;
     wait_js(&editor, "document.querySelector('.ed-stage canvas') ? 'da' : ''", "da", 15);
@@ -128,7 +134,7 @@ fn windows(app: &AppHandle, check: &mut Checks, out: &Path, m: &Monitor, percent
         editor.label() == format!("editor-{}", items[1].id) && inside(&editor, m.work) && ratio(&editor)? == m.scale,
         format!("{:?}, Faktor {}", area(&editor)?, ratio(&editor)?),
     );
-    shoot(app, editor.label(), out, &format!("editor-{percent}.png"))?;
+    shoot(app, editor.label(), out, &format!("editor-{name}.png"))?;
     close(app, &editor);
     k.cards.dismiss_all();
 
@@ -142,7 +148,7 @@ fn windows(app: &AppHandle, check: &mut Checks, out: &Path, m: &Monitor, percent
     pause(700);
     let menu = app.get_webview_window(crate::menu::LABEL).context("kein Menü")?;
     check.ok("Menü", inside(&menu, m.work) && (points(&menu, m)?.0 - crate::menu::WIDTH).abs() <= 2.0, format!("{:?}", area(&menu)?));
-    shoot(app, menu.label(), out, &format!("menu-{percent}.png"))?;
+    shoot(app, menu.label(), out, &format!("menu-{name}.png"))?;
     crate::menu::close(app);
 
     // Angepinnt: genau so groß wie auf dem Bildschirm. Auf den anderen gezogen, behält es seine Größe in Punkten.
@@ -162,7 +168,7 @@ fn windows(app: &AppHandle, check: &mut Checks, out: &Path, m: &Monitor, percent
         bail!("Einstellungen laden nicht");
     }
     check.ok("Einstellungen öffnen dort, scharf", inside(&settings, m.work) && ratio(&settings)? == m.scale, format!("{:?}, Faktor {}", area(&settings)?, ratio(&settings)?));
-    shoot(app, settings.label(), out, &format!("einstellungen-{percent}.png"))?;
+    shoot(app, settings.label(), out, &format!("einstellungen-{name}.png"))?;
     let before = settings.inner_size()?;
     settings.set_position(tauri::PhysicalPosition::new(home.work.x + 20, home.work.y + 20))?;
     eventually(5, || ratio(&settings).is_ok_and(|r| r == home.scale));

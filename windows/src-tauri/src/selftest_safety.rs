@@ -161,6 +161,7 @@ pub fn safety(_out: &Path) -> Result<()> {
     }, &normal.file_path);
     check.ok("dabei keine Meldung", notices.is_empty() && errors.is_empty(), format!("{notices:?} {errors:?}"));
     listed_and_written(&mut check, store);
+    memory_released(&mut check, store)?;
 
     let gone = Blocked::new(&chosen)?;
     let default = shelf.add("Ausgewichen")?;
@@ -259,6 +260,23 @@ fn listed_and_written(check: &mut Checks, store: &Arc<Store>) {
         let _ = adding.join();
     }
     check.ok("sobald eine Aufnahme in der Liste steht, wartet jeder auf ihre Dateien", early == 0 && idle == 0, format!("{early}× zu früh, {idle}× „nichts zu tun“, von 12"));
+}
+
+/// Die letzten Originale bleiben für den Editor kurz im Speicher und werden dann von selbst frei. Bis 1.0.2 räumte erst der
+/// nächste Blick in den Editor auf: Nach vier Aufnahmen eines 4K-Bildschirms blieben 130 MB belegt.
+fn memory_released(check: &mut Checks, store: &Arc<Store>) -> Result<()> {
+    store.debug_remember_for(Duration::from_millis(1500));
+    let add = |name: &str| store.add_image(sample::sample_image(600, 400, 1.0), 1.0, None, Some(name.into()));
+    let first = add("Gemerkt A")?;
+    std::thread::sleep(Duration::from_millis(700));
+    let second = add("Gemerkt B")?;
+    std::thread::sleep(Duration::from_millis(900));
+    let kept = store.memory_image(first.id).is_some();
+    let image = store.memory_image(second.id).map(|i| Arc::downgrade(&i));
+    let free = eventually(5, || image.as_ref().is_some_and(|i| i.upgrade().is_none())) && store.memory_image(first.id).is_none();
+    check.ok("Originale bleiben kurz im Speicher, danach ist er wieder frei", kept && image.is_some() && free, format!("gemerkt: {kept}, frei: {free}"));
+    store.debug_remember_for(Duration::from_secs(60));
+    Ok(())
 }
 
 fn settings_survive(check: &mut Checks) -> Result<()> {

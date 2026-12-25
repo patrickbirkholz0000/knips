@@ -118,6 +118,35 @@ html[data-view="settings"] body {
   color: color-mix(in srgb, var(--k-side-muted) 75%, transparent);
 }
 
+/* Wenig Platz (kleiner Laptop, 150 % und mehr): enger zusammen, damit alle Bereiche ohne Scrollen zu sehen sind. */
+@media (max-height: 620px) {
+  .st-side {
+    padding: 14px 10px 12px;
+  }
+  .st-brand {
+    padding-bottom: 12px;
+  }
+  .st-nav {
+    gap: 7px;
+  }
+  .st-group {
+    gap: 1px;
+  }
+  .st-group__title {
+    padding-bottom: 3px;
+  }
+  .st-item {
+    height: 30px;
+  }
+  .st-foot {
+    margin-top: 6px;
+    padding-top: 10px;
+  }
+  .st-version {
+    margin-top: 4px;
+  }
+}
+
 /* ---------------------------------------------------------------- Seite */
 
 .st-page {

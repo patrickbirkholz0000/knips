@@ -12,8 +12,8 @@ use windows::Win32::Devices::Display::{
 };
 use windows::Win32::Foundation::POINTL;
 use windows::Win32::Graphics::Gdi::{
-    ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_NORESET, CDS_TYPE, CDS_UPDATEREGISTRY, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_PELSHEIGHT,
-    DM_PELSWIDTH, DM_POSITION, ENUM_DISPLAY_SETTINGS_MODE,
+    ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_NORESET, CDS_TYPE, CDS_UPDATEREGISTRY, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DMDO_90,
+    DMDO_DEFAULT, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH, DM_POSITION, ENUM_DISPLAY_SETTINGS_MODE,
 };
 
 use knips_core::RgbaImage;
@@ -69,15 +69,17 @@ pub fn extend() -> Result<()> {
     Ok(())
 }
 
-/// Bildschirm an diese Stelle legen, in dieser Auflösung. Ein abgesteckter (`unplug`) ist damit wieder da.
+/// Bildschirm an diese Stelle legen, in dieser Auflösung, um 90° gedreht, wenn er höher als breit sein soll. Ein abgesteckter
+/// (`unplug`) ist damit wieder da.
 pub fn place(name: &str, rect: IRect) -> Result<()> {
     let mut m = DEVMODEW {
         dmPelsWidth: rect.width as u32,
         dmPelsHeight: rect.height as u32,
-        dmFields: DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT,
+        dmFields: DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION,
         ..mode()
     };
     m.Anonymous1.Anonymous2.dmPosition = POINTL { x: rect.x, y: rect.y };
+    m.Anonymous1.Anonymous2.dmDisplayOrientation = if rect.height > rect.width { DMDO_90 } else { DMDO_DEFAULT };
     apply(name, &m)
 }
 

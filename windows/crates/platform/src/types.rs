@@ -55,6 +55,22 @@ pub enum SoundProblem {
     Track(String),
 }
 
+/// Was Knips gerade belegt (Selbsttest `soak`).
+#[cfg(any(feature = "dev", not(windows)))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usage {
+    /// Kernel-Handles: Dateien, Threads, Ereignisse, Texturen.
+    pub handles: u32,
+    /// Zeichenobjekte und Fenster, je Prozess höchstens 10 000. Danach zeichnet Windows nichts mehr.
+    pub gdi: u32,
+    pub user: u32,
+    pub threads: u32,
+    /// Eigener Speicher in MB, daneben der der WebView2-Prozesse.
+    pub memory: f64,
+    pub web_memory: f64,
+    pub web_processes: u32,
+}
+
 /// Eingefrorener Bildschirm: Standbild eines Monitors in voller Auflösung, eigene Fenster ausgeschlossen.
 #[derive(Clone, Debug)]
 pub struct Frozen {

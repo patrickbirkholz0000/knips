@@ -20,4 +20,6 @@ pub mod media;
 pub mod testdisplay;
 #[cfg(feature = "dev")]
 pub mod testinput;
+#[cfg(feature = "dev")]
+pub mod testusage;
 pub mod system;

@@ -20,6 +20,9 @@ RUN=("$BIN")
 READING=(detect output safety video track ocr-bench)
 mkdir -p "$OUT"
 rm -f "$OUT"/*.fehler(N)
+# Die Tests leeren ihre Einstellungen am Ende, macOS lässt leere Dateien liegen (die letzten schreibt es erst nach dem Ende).
+tidy() { find ~/Library/Preferences -maxdepth 1 -name 'de.birkgroup.knips.sandbox.*-*.plist' -size -43c -delete }
+tidy
 
 one() {
   local test="$1" start=$SECONDS code
@@ -49,6 +52,7 @@ if (( ${#reading} )); then
   for test in $reading; do launch "$test"; done
 fi
 wait
+tidy
 echo "Protokolle: $OUT"
 failed=("$OUT"/*.fehler(N))
 exit $(( ${#failed} > 0 ))

@@ -1,6 +1,7 @@
 //! MP4-Schreiber (IMFSinkWriter): H.264 (High) oder HEVC, optional AAC-Tonspur.
 //! Eingang ist NV12 im Arbeitsspeicher, Zeiten in 100 ns; Ton als PCM (16 Bit), gezählt in Werten je Kanal.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -49,10 +50,16 @@ pub struct Mp4Writer {
     audio: Option<AudioTrack>,
     /// Steht die Datei in Stücken?
     pieces: Option<PathBuf>,
+    /// Bis hierhin weiß der Schreiber, was mit dem Bild ist (100 ns): Ende des letzten Bildes oder der letzte Hinweis (`QUIET`).
+    seen: Cell<i64>,
 }
 
 /// So viel Ton hebt `keep_audio` höchstens auf (Sekunden).
 const KEEP_SECS: i64 = 60;
+/// Kommt so lange kein Bild, sagt es `append` dem Schreiber. Windows schließt ein Stück erst mit einem Bild oder diesem Hinweis ab
+/// und nimmt je Stück nur 0,32 s Ton mit: Ohne ihn bliebe der Ton immer weiter zurück, solange sich nichts bewegt, und fehlte nach
+/// einem Absturz.
+const QUIET: i64 = pure::TICKS / 4;
 
 // SAFETY: Der Schreiber wird nur hinter einem Mutex von mehreren Threads benutzt; die
 // Media-Foundation-Objekte sind MTA-fähig.
@@ -161,15 +168,21 @@ impl Mp4Writer {
                 None => None,
             };
             sw.BeginWriting().ctx("Schreiben starten")?;
-            Ok(Self { sw, video, audio, pieces: spec.pieces.then(|| path.to_path_buf()) })
+            Ok(Self { sw, video, audio, pieces: spec.pieces.then(|| path.to_path_buf()), seen: Cell::new(0) })
         }
     }
 
     /// Ein NV12-Bild mit Zeit und Dauer (100 ns).
     pub fn write_video(&self, nv12: &[u8], pts: i64, dur: i64) -> Result<()> {
         let s = make_sample(nv12, pts, dur)?;
+        self.seen.set(pts + dur);
         // SAFETY: gültiger Strom-Index und Probe.
         unsafe { self.sw.WriteSample(self.video, &s) }.ctx("Bild schreiben")
+    }
+
+    /// Schreibt der Schreiber in Stücken? Sonst ist die Datei erst nach `finalize` lesbar.
+    pub fn in_pieces(&self) -> bool {
+        self.pieces.is_some()
     }
 
     /// Bilder, die der Encoder noch vor sich hat. Der Schreiber bremst nicht (siehe `create`): Kommt der Encoder nicht
@@ -234,7 +247,14 @@ impl Mp4Writer {
         let sample = make_sample(&bytes, time(track.next), time(end) - time(track.next))?;
         track.next = end;
         // SAFETY: gültiger Strom-Index und Probe.
-        unsafe { self.sw.WriteSample(track.stream, &sample) }.ctx("Ton schreiben")
+        unsafe { self.sw.WriteSample(track.stream, &sample) }.ctx("Ton schreiben")?;
+        let now = time(end);
+        if self.pieces.is_some() && now - self.seen.get() >= QUIET {
+            self.seen.set(now);
+            // SAFETY: gültiger Strom-Index. Der Hinweis geht am Encoder vorbei; scheitert er, fehlt nur er.
+            let _ = unsafe { self.sw.SendStreamTick(self.video, now) };
+        }
+        Ok(())
     }
 
     /// Den Ton vom Anfang aufheben (`true`) oder vergessen: Beginnt der Schreiber gleich noch einmal ohne Hardware, darf er

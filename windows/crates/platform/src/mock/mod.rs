@@ -671,6 +671,11 @@ Screenshots funktionieren auch ohne.";
         false
     }
 
+    /// Überstehen Aufnahmen auf diesem Rechner einen Absturz? Einmal pro Prozess und Codec geprüft.
+    pub fn pieces_available(_hevc: bool) -> bool {
+        false
+    }
+
     /// Bilder aus einem Video lesen, optional verkleinert (längste Kante ≤ `max_size`).
     pub struct FrameReader {
         _private: (),

@@ -4,17 +4,18 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use knips_core::gifenc::GifWriter;
 use knips_core::imageops;
 use knips_core::model::VideoDocument;
+use knips_core::mp4;
 use knips_core::redact;
 use knips_core::RgbaImage;
 
 use super::pure;
 use super::reader::{AudioReader, FrameReader};
 use super::util::*;
-use super::writer::{hevc_encoder_available, Mp4Writer, VideoSpec};
+use super::writer::{hevc_encoder_available, AudioSpec, Mp4Writer, VideoSpec};
 use super::{probe, VideoInfo};
 
 const CANCELLED: &str = "Der Export wurde abgebrochen.";
@@ -275,6 +276,59 @@ pub fn hevc_usable() -> bool {
             }
         }
     })
+}
+
+/// Kommen Aufnahmen in Stücken auf diesem Rechner heil heraus? Den Encoder bringt meist der Grafiktreiber mit. Einmal pro Prozess und
+/// Codec mit einem winzigen Testvideo geprüft (≈ 0,2 s). Nein heißt: Aufnahmen werden gleich gewöhnliche Videos, und ein Absturz
+/// kostet sie.
+pub fn pieces_usable(hevc: bool) -> bool {
+    static R: [OnceLock<bool>; 2] = [OnceLock::new(), OnceLock::new()];
+    *R[hevc as usize].get_or_init(|| {
+        let path = std::env::temp_dir().join(format!("knips-stuecke-probe-{}-{}.mp4", std::process::id(), hevc as u8));
+        let r = check_pieces(&path, hevc);
+        remove(&path);
+        match &r {
+            Ok(()) => log::info!("Aufnahmen in Stücken gehen (hevc={hevc})"),
+            Err(e) => log::warn!("Aufnahmen in Stücken gehen hier nicht (hevc={hevc}): {e:#}"),
+        }
+        r.is_ok()
+    })
+}
+
+/// Wie eine Aufnahme mit Ton: eine halbe Sekunde Bewegung, dann steht das Bild noch eine ganze. Danach muss es ein gewöhnliches Video
+/// sein, mit jedem Bild zu seiner Zeit.
+fn check_pieces(path: &Path, hevc: bool) -> Result<()> {
+    let _com = enter()?;
+    let (w, h, fps, moving) = (640, 360, 30, 15);
+    let spec = VideoSpec { w, h, fps, hevc, bitrate: pure::bitrate(w, h, fps, hevc), hardware: true, pieces: true };
+    let sound = AudioSpec { rate: 48_000, channels: 2 };
+    let mut writer = Mp4Writer::create_with_fallback(path, &spec, Some(sound))?.writer;
+    ensure!(writer.in_pieces(), "der Schreiber lehnt sie ab");
+    let gray = |i: usize| 40 + 10 * i as u8;
+    let (mut nv12, mut heard) = (Vec::new(), 0);
+    for i in 0..=moving {
+        let from = pure::cfr_pts(i, fps);
+        let to = if i < moving { pure::cfr_pts(i + 1, fps) } else { from + pure::TICKS };
+        // Ein Bild ist erst geschrieben, wenn das nächste da ist. Der Ton ist dann schon weiter.
+        while heard < knips_core::audio::frames(to) {
+            writer.write_pcm(heard, &[0; 960])?;
+            heard += 480;
+        }
+        to_nv12(&RgbaImage::from_pixel(w, h, image::Rgba([gray(i), gray(i), gray(i), 255])), w, h, &mut nv12);
+        writer.write_video(&nv12, from, to - from)?;
+    }
+    writer.finalize()?;
+    let mut file = std::fs::File::options().read(true).write(true).open(path)?;
+    ensure!(mp4::flatten(&mut file)?.is_none(), "der Umbau scheitert");
+    drop(file);
+    let info = probe(path)?;
+    ensure!((info.duration - 1.5).abs() < 0.1, "{:.2} statt 1,5 s", info.duration);
+    let mut frames = FrameReader::open(path, None)?;
+    for (t, i) in [(0.01, 0), (0.25, 7), (1.4, moving)] {
+        let got = frames.frame_at(t)?.context("Bild fehlt")?.get_pixel(w / 2, h / 2)[0];
+        ensure!(got.abs_diff(gray(i)) < 8, "bei {t} s {got} statt {}", gray(i));
+    }
+    Ok(())
 }
 
 /// Testvideo aus erzeugten Bildern schreiben (Selbsttests `track`, `video`).

@@ -13,11 +13,17 @@ $exePath = (Resolve-Path $Exe).Path
 $summary = @()
 $failed = 0
 $card = $null
-foreach ($test in $Tests) {
-  $dir = Join-Path (Resolve-Path $Out).Path $test
+# „output+“ ist derselbe Test in einem Ordner, wie ihn echte Benutzer haben: Umlaute, Leerzeichen und Zeichen, die in Adressen und
+# Mustern etwas bedeuten. Auf den Rechnern von GitHub heißt der Benutzer schlicht „runneradmin“.
+$special = "Jürgen O'Groß & Söhne [1] #2 100%20 日本"
+foreach ($name in $Tests) {
+  $test = $name.TrimEnd("+")
+  $parent = (Resolve-Path $Out).Path
+  if ($name.EndsWith("+")) { $parent = Join-Path $parent $special }
+  $dir = Join-Path $parent $test
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  $log = Join-Path (Resolve-Path $Out).Path "$test.log"
-  $err = Join-Path (Resolve-Path $Out).Path "$test.err.log"
+  $log = Join-Path (Resolve-Path $Out).Path "$name.log"
+  $err = Join-Path (Resolve-Path $Out).Path "$name.err.log"
   $argList = @("--selftest", $test, "`"$dir`"")
   if ($test -eq "record") { $argList += "3" }
   # sound nimmt in der CI von echten Geräten auf: Ein zweites Programm spielt dafür einen Ton ab. audio prüft danach, was Knips
@@ -63,9 +69,9 @@ foreach ($test in $Tests) {
     Stop-Process -Id $player.Id -Force -ErrorAction SilentlyContinue
   }
   if ($status -ne "OK") { $failed++ }
-  $line = "{0,-10} {1,-20} {2,6:N1} s" -f $test, $status, $sw.Elapsed.TotalSeconds
+  $line = "{0,-10} {1,-20} {2,6:N1} s" -f $name, $status, $sw.Elapsed.TotalSeconds
   $summary += $line
-  Write-Host "::group::$test — $status"
+  Write-Host "::group::$name — $status"
   Get-Content $log -ErrorAction SilentlyContinue | Write-Host
   Get-Content $err -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
   Write-Host "::endgroup::"

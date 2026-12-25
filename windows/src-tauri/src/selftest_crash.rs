@@ -28,7 +28,10 @@ use crate::selftest_safety::{alerts, file, known, new_video, Checks};
 /// Aufgenommener Bereich. Darin stehen Farbbalken, darüber kreist die Maus.
 const AREA: IRect = IRect { x: 200, y: 150, width: 640, height: 480 };
 /// So viel darf am Ende fehlen (Sekunden).
-const LOST: f64 = 3.5;
+const LOST: f64 = 1.5;
+/// So kurz vor dem Ende springt der Mauszeiger noch einmal ins Bild (Sekunden), an diese Stelle.
+const LATE: f64 = 1.7;
+const SPOT: (i32, i32) = (40, 430);
 
 /// Der Prozess, der mittendrin endet: nimmt Bild und beide Töne auf, bis ihn der Test beendet, höchstens eine Minute.
 pub fn child(path: &Path) -> Result<()> {
@@ -87,6 +90,10 @@ fn crash(out: &Path, path: &Path, moving: f64, still: f64) -> Result<(f64, Vec<(
     watch(moving);
     drop(mover);
     testinput::move_to(screen.rect.right() - 4, screen.rect.bottom() - 4);
+    if still > 2.0 * LATE {
+        watch(moving + still - LATE);
+        testinput::move_to(screen.rect.x + AREA.x + SPOT.0, screen.rect.y + AREA.y + SPOT.1);
+    }
     watch(moving + still);
     // Wie im Task-Manager: Der Prozess ist sofort weg, nichts räumt auf.
     child.kill()?;
@@ -129,6 +136,10 @@ pub fn run(_app: &AppHandle, out: &Path) -> Result<()> {
     paths::ensure(&paths::temp_dir());
     let _bars = testinput::show_pattern(AREA)?;
 
+    let started = Instant::now();
+    let usable = media::pieces_available(false);
+    check.ok("Knips traut diesem Rechner Aufnahmen in Stücken zu", usable, format!("geprüft in {:.2} s", started.elapsed().as_secs_f64()));
+
     println!("Mitten in der Aufnahme beendet:");
     let path = place("absturz");
     let (ran, growth) = crash(out, &path, 4.0, 6.0)?;
@@ -158,6 +169,14 @@ pub fn run(_app: &AppHandle, out: &Path) -> Result<()> {
     // Unterwegs fährt die Maus durchs Bild, deshalb zählt nur das Ende.
     let last = frames.frame_at(seconds - 0.1)?.context("kein letztes Bild")?;
     check.ok("letztes Bild", last.dimensions() == (640, 480) && deviation(&last, bars) <= 4, format!("Abweichung {}", deviation(&last, bars)));
+    last.save(out.join("letztes-bild.png"))?;
+    let bar = testinput::PATTERN_COLORS[0];
+    let pointer = |img: &image::RgbaImage| {
+        let off = |x: i32, y: i32| (0..3).map(|c| img.get_pixel(x as u32, y as u32).0[c].abs_diff(bar[c])).max().unwrap_or(0);
+        (0..14 * 20).map(|n| off(SPOT.0 + n % 14, SPOT.1 + n / 14)).max().unwrap_or(0)
+    };
+    let earlier = frames.frame_at(ran - LATE - 1.0)?.context("kein Bild davor")?;
+    check.ok("auch, was sich kurz davor noch geändert hat", pointer(&last) > 60 && pointer(&earlier) < 40, format!("Mauszeiger {}, davor {}", pointer(&last), pointer(&earlier)));
     let middle = frames.frame_at(2.0)?.context("kein Bild bei 2 s")?;
     check.ok("Bild bei 2 s", deviation(&middle, bars) <= 60, format!("Abweichung {}", deviation(&middle, bars)));
     drop(frames);

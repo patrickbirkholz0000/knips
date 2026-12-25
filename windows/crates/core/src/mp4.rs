@@ -11,6 +11,9 @@ use anyhow::{ensure, Context, Result};
 
 type Kind = [u8; 4];
 
+/// Endet das Bild um mehr als das vor dem Ton (Sekunden), ist die Aufnahme abgebrochen.
+const STANDS: f64 = 0.1;
+
 /// Eine Datei, die sich auch kürzen lässt.
 pub trait Storage: Read + Write + Seek {
     fn cut(&mut self, length: u64) -> std::io::Result<()>;
@@ -172,6 +175,13 @@ fn rebuild(file: &mut impl Storage, blocks: &[Block], readable: u64, flat: &mut 
     tracks.retain(|t| !t.samples.is_empty());
     ensure!(!tracks.is_empty(), "kein vollständiges Stück");
     flat.seconds = tracks.iter().map(Track::seconds).fold(0.0, f64::max);
+    // Der Ton kommt weiter als das Bild, wenn sich nichts bewegt hat. Das letzte Bild steht dann, bis er endet.
+    for track in tracks.iter_mut().filter(|t| t.video) {
+        let missing = flat.seconds - track.seconds();
+        if let Some(last) = track.samples.last_mut().filter(|_| missing > STANDS) {
+            last.duration = u32::try_from(last.duration as i64 + (missing * track.timescale as f64).round() as i64)?;
+        }
+    }
     let directory = directory(&index, &tracks)?;
 
     // Bricht auch das ab, ist die Datei nach jedem Schritt noch lesbar: Der unvollständige Rest wird ein leerer Kasten, das neue
@@ -834,6 +844,23 @@ mod tests {
         let mut file = Cursor::new(whole);
         assert_eq!(flatten(&mut file).unwrap().unwrap().fragments, 2);
         assert_eq!(read(file.get_ref())[0].len(), 5);
+    }
+
+    /// Nichts bewegte sich mehr, der Ton lief weiter: Das letzte Bild steht bis zu dessen Ende.
+    #[test]
+    fn the_last_picture_stands_until_the_sound_ends() {
+        let sound = |n: usize| (0..n).map(|_| vec![1; 30]).collect::<Vec<_>>();
+        let first = piece(0, &[(1000, shot(1, 40), true), (1000, shot(2, 20), false)], 0, &sound(3));
+        // 48 Blöcke zu 1024 Werten sind 1,024 s, das Bild endet nach 0,067 s.
+        let mut file = Cursor::new([start(), first.clone(), piece(2000, &[], 3072, &sound(45))].concat());
+        assert_eq!(flatten(&mut file).unwrap().unwrap().seconds, 1.024);
+        let tracks = read(file.get_ref());
+        assert_eq!(tracks[0], [(0, shot(1, 40), true), (1000, shot(2, 20), false)]);
+        let file = file.into_inner();
+        let moov = inner(&file).unwrap().into_iter().rfind(|(kind, _)| kind == b"moov").unwrap().1;
+        let trak = inner(part(&inner(moov).unwrap(), b"trak").unwrap()).unwrap();
+        let mdia = inner(part(&trak, b"mdia").unwrap()).unwrap();
+        assert_eq!(duration(part(&mdia, b"mdhd").unwrap()).unwrap(), 30_720);
     }
 
     /// Knips endete mitten im Umbau: Der nächste Start macht ihn fertig.

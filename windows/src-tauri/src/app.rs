@@ -283,8 +283,14 @@ pub fn setup(app: &AppHandle) -> anyhow::Result<()> {
         }
         let _ = k.ocr_available.set(knips_platform::ocr::available());
         // Encoder und Decoder (kurzes Testvideo); ohne Media Foundation sofort `false`.
-        let _ = k.hevc_available.set(knips_platform::media::hevc_available());
+        let hevc = knips_platform::media::hevc_available();
+        let _ = k.hevc_available.set(hevc);
         k.broadcast_bootstrap();
+        // Jetzt schon, sonst wartet die erste Aufnahme darauf.
+        knips_platform::media::pieces_available(false);
+        if hevc {
+            knips_platform::media::pieces_available(true);
+        }
     });
 
     // Häufig gebrauchte Fenster unsichtbar vorwärmen — das erste Öffnen kostet sonst spürbar.

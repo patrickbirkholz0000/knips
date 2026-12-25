@@ -50,9 +50,9 @@ const CLICK_TICKS: i64 = (pure::CLICK_SECS * pure::TICKS as f64) as i64;
 pub(super) const NOT_SET: i64 = i64::MIN;
 /// Scheitert ein Hardware-Encoder so früh, beginnt der Schreiber noch einmal ohne ihn.
 const RETRY_FRAMES: u32 = 12;
-/// Auch ein Bild, das stillsteht, kommt so oft noch einmal ins Video. Sonst wüchse die Datei nicht weiter, und nach einem Absturz
-/// fehlte alles seit der letzten Bewegung.
-const BEAT: i64 = 2 * pure::TICKS;
+/// Auch ein Bild, das stillsteht, kommt so oft noch einmal ins Video. Geschrieben wird es erst mit dem nächsten: Ohne das fehlte
+/// nach einem Absturz alles seit der letzten Bewegung.
+const BEAT: i64 = pure::TICKS;
 
 /// Nur Selbsttests: Beim so vielten Bild scheitert der Hardware-Encoder (0 = nie).
 #[cfg(feature = "dev")]
@@ -299,8 +299,8 @@ impl Session {
         let fps = opts.fps.clamp(1, 120);
         let (w, h) = (dw as u32, dh as u32);
         // HEVC nur, wenn sich das Ergebnis auch lesen lässt (Encoder und Decoder, `media::hevc_available`).
-        let spec = VideoSpec { w, h, fps, hevc: opts.hevc && super::hevc_available(), bitrate: 0, hardware: true, pieces: true };
-        let spec = VideoSpec { bitrate: pure::bitrate(w, h, fps, spec.hevc), ..spec };
+        let hevc = opts.hevc && super::hevc_available();
+        let spec = VideoSpec { w, h, fps, hevc, bitrate: pure::bitrate(w, h, fps, hevc), hardware: true, pieces: super::pieces_available(hevc) };
         let _ = std::fs::remove_file(&opts.path);
         let mut created = Mp4Writer::create_with_fallback(&opts.path, &spec, audio_spec)?;
         created.writer.keep_audio(created.hardware);

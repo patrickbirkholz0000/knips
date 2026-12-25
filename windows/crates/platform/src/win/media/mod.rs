@@ -63,6 +63,12 @@ pub fn hevc_available() -> bool {
     export::hevc_usable()
 }
 
+/// Überstehen Aufnahmen auf diesem Rechner einen Absturz? Einmal pro Prozess und Codec geprüft (≈ 0,2 s), am besten vor der ersten
+/// Aufnahme.
+pub fn pieces_available(hevc: bool) -> bool {
+    export::pieces_usable(hevc)
+}
+
 pub fn thumbnail(path: &Path, max_pixel: u32) -> Result<RgbaImage> {
     reader::thumbnail(path, max_pixel)
 }

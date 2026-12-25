@@ -14,6 +14,11 @@ import SwiftUI
     static var debugLast: String?
     #endif
 
+    static let unreadable = "Text nicht lesbar – Texterkennung fehlgeschlagen"
+
+    /// Nicht „Kein Text gefunden“: Gelesen wurde gar nichts, weil die Texterkennung von macOS nicht lief.
+    static func textUnreadable() { show(unreadable, symbol: "exclamationmark.triangle.fill") }
+
     static func show(_ text: String, symbol: String = "checkmark.circle.fill", on screen: NSScreen? = nil) {
         #if KNIPS_DEV
         debugLast = text

@@ -133,6 +133,8 @@ struct ChromeToolButton: View {
             }
             .padding(.horizontal, title == nil ? 0 : 10)
             .frame(minWidth: size, minHeight: size, maxHeight: size)
+            // Nie schmaler als der Inhalt: Sonst staucht eine enge Leiste den Knopf, statt Beschriftungen wegzulassen.
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(Color.brand(active ? Brand.accent : Brand.inkMuted))
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(active ? Color.brand(Brand.accentSoft) : hover && enabled ? Color.brand(Brand.fill) : Color.clear))
@@ -175,6 +177,7 @@ private struct BrandButtonBody<Label: View>: View {
             .fixedSize()
             .padding(.horizontal, height < 30 ? 10 : 12)
             .frame(minWidth: height, minHeight: height, maxHeight: height)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(foreground)
             .background(shape.fill(background))
             .overlay { if kind == .secondary { shape.strokeBorder(Color.brand(Brand.lineStrong)) } }
@@ -261,6 +264,7 @@ struct BrandSegment<Value: Hashable>: View {
                 }
                 .padding(.horizontal, item.title == nil ? 0 : 10)
                 .frame(minWidth: height + 2, minHeight: height, maxHeight: height)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(Color.brand(on || hover ? Brand.ink : Brand.inkSoft))
                 .background {
                     if on {

@@ -98,10 +98,13 @@ import UniformTypeIdentifiers
         Telemetry.count(.copyText)
         Task {
             guard let url = await CaptureStore.shared.onDisk(item)?.fileURL else { return }
-            let text = await Task.detached(priority: .userInitiated) { () -> String in
-                guard let image = ImageIOHelper.load(url) else { return "" }
-                return TextLayout.plainText(TextLayout.lines(in: image))
+            let read = await Task.detached(priority: .userInitiated) {
+                Result { try ImageIOHelper.load(url).map(TextLayout.text(of:)) ?? "" }
             }.value
+            guard case .success(let text) = read else {
+                HUD.textUnreadable()
+                return
+            }
             if text.isEmpty {
                 HUD.show("Kein Text gefunden", symbol: "text.magnifyingglass")
             } else {

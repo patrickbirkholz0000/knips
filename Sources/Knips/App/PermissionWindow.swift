@@ -23,7 +23,7 @@ import SwiftUI
         super.init(window: window)
         window.delegate = self
         window.setDialogContent(PermissionView { [weak window] in window?.performClose(nil) })
-        window.center()
+        window.place()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }

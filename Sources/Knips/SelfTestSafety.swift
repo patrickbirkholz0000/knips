@@ -100,6 +100,27 @@ extension SelfTest {
         broken.perform(.copy)
         check(board.changeCount != untouched, "noch einmal „Kopieren“: gilt")
 
+        // Nicht gelesen ist etwas anderes als „kein Text“: in Editor, Karte und beim Klick auf Text.
+        board.clearContents()
+        let empty = board.changeCount
+        TextRecognizer.debugFails = true
+        broken.perform(.copyText)
+        let editorTold = await until(5) { broken.model.toast == HUD.unreadable }
+        HUD.debugLast = nil
+        QuickAccessController.copyText(of: broken.model.item)
+        let cardTold = await until(5) { HUD.debugLast == HUD.unreadable }
+        let blind = try await editor()
+        await blind.model.waitForText()
+        TextRecognizer.debugFails = false
+        check(editorTold && cardTold && board.changeCount == empty,
+              "„Text kopieren“ ohne Texterkennung: „\(HUD.debugLast ?? "–")“ in Editor und Karte, nichts kopiert")
+        blind.model.missedText()
+        check(blind.model.textFailed && (blind.model.toast ?? "").contains("Balken bitte ziehen"), "Klick auf Text ohne Texterkennung: „\(blind.model.toast ?? "–")“")
+        HUD.debugLast = nil
+        QuickAccessController.copyText(of: broken.model.item)
+        let read = await until(8) { board.string(forType: .string) != nil }
+        check(read && (HUD.debugLast ?? "").hasPrefix("Text kopiert"), "danach wieder: „\(HUD.debugLast ?? "–")“")
+
         print("Text noch nicht erkannt (langsamer Rechner):")
         let slow = try await editor()
         slow.model.debugHoldText()

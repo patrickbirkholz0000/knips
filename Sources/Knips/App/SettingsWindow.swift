@@ -7,6 +7,10 @@ import SwiftUI
 @MainActor final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private static var instance: SettingsWindowController?
     static let size = NSSize(width: 920, height: 700)
+    /// In dieser Höhe steht die ganze Liste in der Seitenleiste, ohne zu scrollen. Niedriger nur auf kleinen Bildschirmen.
+    static let minimum = NSSize(width: size.width, height: 640)
+    /// Ohne gemerkte Lage kommt das Fenster beim ersten Öffnen auf den Bildschirm mit der Maus.
+    private var unplaced: Bool
     /// Bei DockPresence angemeldet (zwischen Öffnen und Schließen) — erneutes Öffnen zählt nicht doppelt.
     private var inDock = false
 
@@ -32,6 +36,7 @@ import SwiftUI
             instance.inDock = true
             DockPresence.windowOpened()
         }
+        instance?.settle()
         instance?.showWindow(nil)
         instance?.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -49,22 +54,29 @@ import SwiftUI
         window.backgroundColor = Brand.canvas
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: Self.size.width, height: 640)
-        window.contentMaxSize = NSSize(width: Self.size.width, height: 1400)
-        window.contentView = NSHostingView(rootView: SettingsRoot(settings: AppSettings.shared, nav: SettingsNavigation.shared,
-                                                                  readiness: Readiness.shared))
+        window.setContent(SettingsRoot(settings: AppSettings.shared, nav: SettingsNavigation.shared, readiness: Readiness.shared))
         // Fensterposition merkt sich AppKit in der echten Domäne — Selbsttests legen das Fenster neben den Bildschirm.
         let autosave = Paths.testRoot == nil
         if autosave { window.setFrameAutosaveName("KnipsSettings3") }
+        unplaced = !autosave || !window.setFrameUsingName("KnipsSettings3")
         super.init(window: window)
         window.delegate = self
-        if !autosave || !window.setFrameUsingName("KnipsSettings3") { window.center() }
+        settle()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
+    /// Vor dem Zeigen: an seinen Platz bzw. in den Bildschirm. Auf kleinen Bildschirmen scrollen Liste und Seite.
+    private func settle() {
+        guard let window, !window.isVisible else { return }
+        unplaced ? window.place(minimum: Self.minimum) : window.fitToScreen(minimum: Self.minimum)
+    }
+
     /// Zurück aus den Systemeinstellungen: Freigaben, Kürzel und Ordner neu prüfen.
-    func windowDidBecomeKey(_ notification: Notification) { Readiness.shared.refresh() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        unplaced = false
+        Readiness.shared.refresh()
+    }
 
     func windowWillClose(_ notification: Notification) {
         HotkeyRecorderState.shared.cancel()
@@ -231,14 +243,14 @@ private struct SettingsSidebar: View {
             .padding(.leading, 10)
             .padding(.top, 52)
             .padding(.bottom, 14)
-            ForEach(SettingsGroup.allCases) { group in
-                BrandOverline(group.title, color: Brand.Side.muted)
-                    .padding(.leading, 10)
-                    .padding(.top, 16)
-                    .padding(.bottom, 6)
-                ForEach(group.panes) { row($0) }
+            // Auf kleinen Bildschirmen rückt die Liste enger zusammen; reicht auch das nicht, scrollt sie.
+            ViewThatFits(in: .vertical) {
+                list(tight: false)
+                list(tight: true)
+                ScrollView { list(tight: true) }
             }
-            Spacer(minLength: 16)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .padding(.bottom, 16)
             Button { nav.pane = .start } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     BrandStatusDot(ok: readiness.missing == 0, text: readiness.summary, ink: Brand.Side.ink,
@@ -262,10 +274,22 @@ private struct SettingsSidebar: View {
         .background(Color.brand(Brand.Side.fill))
     }
 
+    private func list(tight: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(SettingsGroup.allCases) { group in
+                BrandOverline(group.title, color: Brand.Side.muted)
+                    .padding(.leading, 10)
+                    .padding(.top, tight ? 10 : 16)
+                    .padding(.bottom, tight ? 3 : 6)
+                ForEach(group.panes) { row($0, height: tight ? 27 : 34) }
+            }
+        }
+    }
+
     /// Grün für „erledigt“ auf der immer dunklen Seitenleiste (wie `Brand.success` im Dunkeln).
     private var successOnDark: NSColor { Brand.success.resolved(dark: true) }
 
-    private func row(_ pane: SettingsPane) -> some View {
+    private func row(_ pane: SettingsPane, height: CGFloat) -> some View {
         let selected = nav.pane == pane
         let open = pane == .start ? readiness.missing : 0
         return Button { nav.pane = pane } label: {
@@ -291,7 +315,7 @@ private struct SettingsSidebar: View {
             }
             .foregroundStyle(Color.brand(selected || hovered == pane ? Brand.Side.ink : Brand.Side.muted))
             .padding(.horizontal, 10)
-            .frame(height: 34)
+            .frame(height: height)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(Color.brand(Brand.Side.raised).opacity(selected ? 1 : (hovered == pane ? 0.55 : 0))))
             .contentShape(Rectangle())

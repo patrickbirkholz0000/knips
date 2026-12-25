@@ -112,6 +112,8 @@ enum EditorTool: String, CaseIterable, Identifiable {
     /// Erkannte Textzeilen des Originals (im Hintergrund beim Öffnen) — für die schlauen Balken.
     private(set) var textLines: [TextLine] = []
     private(set) var textReady = false
+    /// Mindestens ein Teil des Bildes ließ sich nicht lesen.
+    private(set) var textFailed = false
     private var textWaiters: [CheckedContinuation<Void, Never>] = []
     /// Balken, die gezogen wurden, bevor der Text erkannt war — sie werden danach noch an die Wörter angepasst.
     private var lateSnaps: [UUID: CGRect] = [:]
@@ -149,12 +151,14 @@ enum EditorTool: String, CaseIterable, Identifiable {
         self.redactStyle = AppSettings.shared.redactStyle
         let image = base
         Task.detached(priority: .userInitiated) { [weak self] in
-            let lines = TextLayout.lines(in: image)
-            await self?.didRecognize(lines)
+            var failure: Error?
+            let lines = TextLayout.lines(in: image, failure: &failure)
+            await self?.didRecognize(lines, failed: failure != nil)
         }
     }
 
-    private func didRecognize(_ lines: [TextLine]) {
+    private func didRecognize(_ lines: [TextLine], failed: Bool) {
+        textFailed = failed
         #if KNIPS_DEV
         if debugHoldsText { debugHeldLines = lines; return }
         #endif
@@ -178,7 +182,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
     func debugReleaseText() async {
         while debugHoldsText, debugHeldLines == nil { try? await Task.sleep(nanoseconds: 20_000_000) }
         debugHoldsText = false
-        if let lines = debugHeldLines { didRecognize(lines) }
+        if let lines = debugHeldLines { didRecognize(lines, failed: textFailed) }
     }
     #endif
 
@@ -257,7 +261,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
             await waitForText()
             defer { end(job) }
             guard let target = textTarget(at: p, word: word) else {
-                showToast("Hier steht kein Text")
+                missedText()
                 return
             }
             checkpoint()
@@ -266,6 +270,15 @@ enum EditorTool: String, CaseIterable, Identifiable {
             annotations.append(a)
             selectedID = a.id
             Telemetry.count(.censorSmart)
+        }
+    }
+
+    /// Klick mit „Zensieren“ ins Leere: sagen, warum kein Balken erscheint.
+    func missedText() {
+        if textFailed {
+            showToast("Text nicht lesbar – Balken bitte ziehen", symbol: "exclamationmark.triangle.fill")
+        } else {
+            showToast("Hier steht kein Text")
         }
     }
 
@@ -298,10 +311,10 @@ enum EditorTool: String, CaseIterable, Identifiable {
 
     /// „Text kopieren“: Texterkennung auf dem fertigen Bild mit Zuschnitt und Zensur, wie auf der Karte. Was
     /// verdeckt oder weggeschnitten ist, kann so nie mitkommen — auch kein knapp angeschnittenes Wort.
-    func renderedText() async -> String {
+    func renderedText() async throws -> String {
         let promise = fullResolutionPromise()
         guard let image = await promise.imageValue() else { return "" }
-        return await Task.detached(priority: .userInitiated) { TextLayout.plainText(TextLayout.lines(in: image)) }.value
+        return try await Task.detached(priority: .userInitiated) { try TextLayout.text(of: image) }.value
     }
 
     var fullRect: CGRect { CGRect(x: 0, y: 0, width: base.width, height: base.height) }

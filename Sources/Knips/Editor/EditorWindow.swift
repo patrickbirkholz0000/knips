@@ -51,7 +51,6 @@ import SwiftUI
         ScreenSharing.apply(to: window)
         window.isReleasedWhenClosed = false
         window.title = item.title
-        window.minSize = NSSize(width: EditorChrome.minWidth, height: 520)
         super.init(window: window)
         window.delegate = self
 
@@ -70,7 +69,7 @@ import SwiftUI
         host.sizingOptions = [.minSize]
         window.contentView = host
         window.setContentSize(Self.initialSize(for: item, base: base))
-        window.center()
+        window.place(minimum: NSSize(width: EditorChrome.minWidth, height: 520))
         window.setFrameAutosaveName("")
     }
 
@@ -78,7 +77,7 @@ import SwiftUI
 
     private static func initialSize(for item: CaptureItem, base: CGImage) -> NSSize {
         let scale = CGFloat(max(1, item.scale))
-        let vf = (NSScreen.withMouse).visibleFrame
+        let vf = WindowPlacement.room
         let chrome = EditorChrome.topBarHeight + EditorChrome.propertiesHeight + EditorChrome.statusHeight
         let w = CGFloat(base.width) / scale + 64 + 2 * EditorChrome.margin, h = CGFloat(base.height) / scale + 64 + chrome
         return NSSize(width: min(max(w, 1100), vf.width * 0.9), height: min(max(h, 560), vf.height * 0.9))
@@ -172,7 +171,10 @@ import SwiftUI
         canvas.commitPendingEdits()
         Telemetry.count(.copyText)
         Task {
-            let text = await model.renderedText()
+            guard let text = try? await model.renderedText() else {
+                model.showToast(HUD.unreadable, symbol: "exclamationmark.triangle.fill")
+                return
+            }
             if text.isEmpty {
                 model.showToast("Kein Text gefunden")
             } else {

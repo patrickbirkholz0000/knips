@@ -194,7 +194,7 @@ struct LinkPrompt {
         window.delegate = self
         window.setDialogContent(LinkConfirmView(model: model, confirm: { [weak self] in self?.confirm() },
                                                 cancel: { [weak self] in self?.cancel() }))
-        window.center()
+        window.place()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }

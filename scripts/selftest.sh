@@ -9,12 +9,15 @@ set -u
 cd "$(dirname "$0")/.."
 
 TESTS=("$@")
-(( ${#TESTS} )) || TESTS=(render detect output import safety robust stitch video track audiomix telemetry update)
+(( ${#TESTS} )) || TESTS=(render detect output import safety robust placement stitch video track audiomix telemetry update)
 BIN="${KNIPS_BIN:-$PWD/build/Knips.app/Contents/MacOS/Knips}"
 OUT="${KNIPS_OUT:-$(mktemp -d -t knips-selbsttest)}"
 RUN=("$BIN")
 [[ -n "${KNIPS_ARCH:-}" ]] && RUN=(arch "-$KNIPS_ARCH" "$BIN")
 [[ -x "$BIN" ]] || { echo "Programm fehlt: $BIN (erst scripts/build.sh)"; exit 2; }
+# Diese Tests lesen Text. macOS bereitet die Texterkennung für jede neue Programmdatei einmal vor (macOS 27: knapp 30 s). Fragen
+# mehrere Prozesse gleichzeitig danach, bekommen sie Fehler statt Text. Deshalb erst einer allein, solange laufen die anderen.
+READING=(detect output safety video track ocr-bench)
 mkdir -p "$OUT"
 rm -f "$OUT"/*.fehler(N)
 
@@ -30,10 +33,21 @@ one() {
   fi
 }
 
-for test in "${TESTS[@]}"; do
+launch() {
   while (( $(jobs -r | wc -l) >= ${JOBS:-4} )); do sleep 0.2; done
-  one "$test" &
-done
+  one "$1" &
+}
+
+reading=(${TESTS:*READING})
+if (( ${#reading} )); then
+  KNIPS_TEST_DOMAIN="prepare-$$" "${RUN[@]}" --selftest prepare "$OUT/prepare" > "$OUT/prepare.log" 2>&1 &
+  prepare=$!
+fi
+for test in ${TESTS:|READING}; do launch "$test"; done
+if (( ${#reading} )); then
+  wait $prepare || echo "Hinweis: Texterkennung nicht vorbereitet ($(tail -1 "$OUT/prepare.log"))"
+  for test in $reading; do launch "$test"; done
+fi
 wait
 echo "Protokolle: $OUT"
 failed=("$OUT"/*.fehler(N))

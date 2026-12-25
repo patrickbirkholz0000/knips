@@ -42,7 +42,6 @@ import SwiftUI
         ScreenSharing.apply(to: window)
         window.isReleasedWhenClosed = false
         window.title = model.item.title
-        window.minSize = NSSize(width: EditorChrome.minWidth, height: 600)
         super.init(window: window)
         window.delegate = self
         let canvas = VideoCanvasView(model: model)
@@ -58,12 +57,12 @@ import SwiftUI
         // Nur die Mindestgröße kommt aus SwiftUI; die Leisten passen sich der Breite an (ViewThatFits).
         host.sizingOptions = [.minSize]
         window.contentView = host
-        let vf = NSScreen.withMouse.visibleFrame
+        let vf = WindowPlacement.room
         let scale = CGFloat(max(1, model.item.scale))
         let w = min(max(model.videoSize.width / scale + 96, 980), vf.width * 0.9)
         let h = min(max(model.videoSize.height / scale + 300, 600), vf.height * 0.9)
         window.setContentSize(NSSize(width: w, height: h))
-        window.center()
+        window.place(minimum: NSSize(width: EditorChrome.minWidth, height: 600))
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }

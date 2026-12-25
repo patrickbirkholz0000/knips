@@ -202,15 +202,24 @@ enum TextRecognizer {
 
     /// macOS bereitet die Texterkennung für jede neue Fassung eines Programms einmal vor: Unter macOS 27 dauerte die
     /// erste Erkennung nach dem Installieren 27–30 s, danach 0,1–0,2 s (gemessen 25.12.2026, M5 Pro). Knips erledigt das
-    /// nach einem Update (von Knips oder macOS) einmal im Hintergrund — ein kleines Bild genügt.
+    /// nach einem Update (von Knips oder macOS) einmal im Hintergrund.
     static func prepareOnce() {
         let info = Bundle.main.infoDictionary
         let system = ProcessInfo.processInfo.operatingSystemVersion
         let current = "\(info?["CFBundleVersion"] ?? "?")-\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)"
         let key = "textRecognitionPrepared"
         guard UserDefaults.knips.string(forKey: key) != current else { return }
+        let started = Date()
+        guard (try? prepare()) != nil else { return }
+        UserDefaults.knips.set(current, forKey: key)
+        Log.info(String(format: "Texterkennung vorbereitet in %.1f s", Date().timeIntervalSince(started)))
+    }
+
+    /// Ein kleines Bild lesen — das genügt macOS als Anlass. Fragen mehrere Prozesse derselben neuen Fassung gleichzeitig
+    /// danach, scheitern sie, und zwar bis zu ihrem Ende. Das kommt nur bei den Selbsttests vor (`scripts/selftest.sh`).
+    static func prepare() throws {
         guard let ctx = CGContext(data: nil, width: 640, height: 120, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue) else { return }
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue) else { throw Failure(reason: "Bild") }
         ctx.setFillColor(CGColor(gray: 1, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: 640, height: 120))
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Knips 0123456789", attributes: [
@@ -218,13 +227,10 @@ enum TextRecognizer {
         ]))
         ctx.textPosition = CGPoint(x: 24, y: 44)
         CTLineDraw(line, ctx)
-        guard let image = ctx.makeImage() else { return }
-        let started = Date()
+        guard let image = ctx.makeImage() else { throw Failure(reason: "Bild") }
         var failure: Error?
         _ = recognize(image, failure: &failure)
-        guard failure == nil else { return }
-        UserDefaults.knips.set(current, forKey: key)
-        Log.info(String(format: "Texterkennung vorbereitet in %.1f s", Date().timeIntervalSince(started)))
+        if let failure { throw failure }
     }
 
     /// `failure`: Mindestens eine Kachel ließ sich nicht lesen; die übrigen kommen trotzdem.
@@ -318,9 +324,23 @@ enum TextLayout {
         var continuesRight: Bool
     }
 
+    /// Text eines Bildes für „Text kopieren“ (leer = es steht keiner darin). Fehlt eine Kachel, fehlt nur ihr Text. Wirft, wenn
+    /// deshalb gar nichts übrig ist: „Kein Text gefunden“ wäre dann falsch.
+    static func text(of image: CGImage) throws -> String {
+        var failure: Error?
+        let text = plainText(lines(in: image, failure: &failure))
+        if text.isEmpty, let failure { throw failure }
+        return text
+    }
+
     static func lines(in source: CGImage) -> [TextLine] {
+        var failure: Error?
+        return lines(in: source, failure: &failure)
+    }
+
+    /// `failure`: Mindestens eine Kachel ließ sich nicht lesen; die Zeilen der übrigen kommen trotzdem.
+    static func lines(in source: CGImage, failure: inout Error?) -> [TextLine] {
         var pieces: [Piece] = []
-        var failure: Error?   // Lesbares genügt hier: Fehlt eine Kachel, fehlt nur ihr Text.
         for tile in TextRecognizer.recognize(source, failure: &failure) {
             for observation in tile.observations {
                 guard let candidate = observation.topCandidates(1).first else { continue }

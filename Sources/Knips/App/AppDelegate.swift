@@ -266,7 +266,7 @@ import SwiftUI
         window.setDialogContent(ShortcutTakeoverView(conflicts: conflicts,
                                                      accept: { [weak self] in self?.finish(true) },
                                                      decline: { [weak self] in self?.finish(false) }))
-        window.center()
+        window.place()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }

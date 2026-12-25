@@ -142,7 +142,7 @@ extension SelfTest {
         let before = editor.model.annotations
         editor.model.annotations = smart
         try await shot(window, out, "live-editor-schlaue-balken.png")
-        print("   Sichtbarer Text ohne Zensur:\n" + (await editor.model.renderedText()).split(separator: "\n").map { "     | " + $0 }.joined(separator: "\n"))
+        print("   Sichtbarer Text ohne Zensur:\n" + (try await editor.model.renderedText()).split(separator: "\n").map { "     | " + $0 }.joined(separator: "\n"))
         editor.model.annotations = before
         editor.model.dirty = false
 

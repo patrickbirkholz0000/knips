@@ -26,7 +26,7 @@ import SwiftUI
         window.setDialogContent(ConsentView(telemetry: telemetry) { [weak self] in
             if self?.window?.isVisible == true { self?.close() }
         })
-        window.center()
+        window.place()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }

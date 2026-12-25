@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     private static var instance: HistoryWindowController?
     static let size = NSSize(width: 980, height: 680)
+    static let minimum = NSSize(width: 640, height: 420)
     /// Bei DockPresence angemeldet (zwischen Öffnen und Schließen) — erneutes Öffnen zählt nicht doppelt.
     private var inDock = false
 
@@ -16,6 +17,7 @@ import SwiftUI
             instance.inDock = true
             DockPresence.windowOpened()
         }
+        if let window = instance?.window, !window.isVisible { window.fitToScreen(minimum: minimum) }
         instance?.showWindow(nil)
         instance?.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -33,14 +35,13 @@ import SwiftUI
         // Keine feste Darstellung: folgt `NSApp.appearance` (Einstellung „Darstellung“).
         window.backgroundColor = Brand.canvas
         window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: 640, height: 420)
-        window.contentView = NSHostingView(rootView: HistoryView(store: CaptureStore.shared, filter: filter, hovered: hovered))
+        window.setContent(HistoryView(store: CaptureStore.shared, filter: filter, hovered: hovered))
         // Fensterposition merkt sich AppKit in der echten Domäne — Selbsttests legen das Fenster neben den Bildschirm.
         let autosave = Paths.testRoot == nil
         if autosave { window.setFrameAutosaveName("KnipsHistory") }
         super.init(window: window)
         window.delegate = self
-        if !autosave || !window.setFrameUsingName("KnipsHistory") { window.center() }
+        if !autosave || !window.setFrameUsingName("KnipsHistory") { window.place(minimum: Self.minimum) }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }

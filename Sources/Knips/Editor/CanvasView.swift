@@ -534,8 +534,8 @@ final class CanvasView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
                     model.remove(id)
                     model.dropCheckpoint()
                     // Text noch nicht erkannt (großes Bild, langsamer Rechner): Der Klick zählt trotzdem.
-                    if a.kind == .redact, let start = rawRedaction?.start, !model.textReady {
-                        model.censorTextWhenRecognized(at: start, word: word)
+                    if a.kind == .redact, let start = rawRedaction?.start {
+                        if !model.textReady { model.censorTextWhenRecognized(at: start, word: word) } else if model.textFailed { model.missedText() }
                     }
                 } else {
                     model.selectedID = id

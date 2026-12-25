@@ -34,8 +34,10 @@ import Vision
             switch args[0] {
             case "render": try render(out)
             case "detect": try detect(out)
+            case "prepare": try TextRecognizer.prepare()
             case "ui": try runAsync { try await ui(out) }
             case "selection": try selection(out)
+            case "placement": try runAsync { try await placement(out) }
             case "live":
                 NSApp.setActivationPolicy(.accessory)
                 try runAsync { try await live(out, mode: args.count > 2 ? args[2] : "beide") }
@@ -254,7 +256,7 @@ import Vision
 
     // MARK: UI
 
-    private static func snapshot(_ view: NSView, _ url: URL) throws {
+    static func snapshot(_ view: NSView, _ url: URL) throws {
         view.layoutSubtreeIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CaptureStore.StoreError.encode }
         view.cacheDisplay(in: view.bounds, to: rep)
@@ -1493,7 +1495,7 @@ import Vision
         textEditor.model.annotations = [keyBar]
         textEditor.model.crop = CGRect(x: 700, y: 0, width: 2100, height: key.maxY + 60)   // ohne Seitenleiste und Bestellzeilen
         let before = TextLayout.plainText(textEditor.model.textLines, excluding: [keyBar.rect])
-        let copied = await textEditor.model.renderedText()
+        let copied = try await textEditor.model.renderedText()
         print(copied.split(separator: "\n").map { "     | " + $0 }.joined(separator: "\n"))
         print("   bisher (Erkennung auf dem Original): Schlüssel \(before.contains(sampleStripeKey) ? "vollständig" : "nicht") im Text, "
               + "Weggeschnittenes \(before.contains("Bestellung") ? "dabei" : "nicht dabei")")

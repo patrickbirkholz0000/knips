@@ -224,7 +224,11 @@ import ScreenCaptureKit
                 }
                 guard let image else { return }
                 Telemetry.count(.captureText)
-                let text = await Task.detached(priority: .userInitiated) { TextLayout.plainText(TextLayout.lines(in: image)) }.value
+                let read = await Task.detached(priority: .userInitiated) { Result { try TextLayout.text(of: image) } }.value
+                guard case .success(let text) = read else {
+                    HUD.textUnreadable()
+                    return
+                }
                 if text.isEmpty {
                     HUD.show("Kein Text gefunden", symbol: "text.magnifyingglass")
                 } else if source == .link {

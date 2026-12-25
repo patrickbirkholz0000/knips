@@ -44,8 +44,10 @@ ohne die Entitlements von Knips), dann die App. Das Universal-Framework kommt fe
 
 ## Prüfen ohne den Bildschirm zu übernehmen
 
-`scripts/selftest.sh [<test> …]` startet alle Tests ohne Fenster gleichzeitig (4 auf einmal, etwa 10 s; `JOBS`,
-`KNIPS_OUT`, `KNIPS_ARCH=x86_64`, `KNIPS_BIN`), jeder mit eigener Einstellungs-Domäne (`KNIPS_TEST_DOMAIN`). Einzeln:
+`scripts/selftest.sh [<test> …]` startet alle Tests ohne Fenster gleichzeitig (4 auf einmal, etwa 15 s; `JOBS`,
+`KNIPS_OUT`, `KNIPS_ARCH=x86_64`, `KNIPS_BIN`), jeder mit eigener Einstellungs-Domäne (`KNIPS_TEST_DOMAIN`). Tests, die Text lesen,
+warten, bis ein Prozess allein die Texterkennung vorbereitet hat (`--selftest prepare`, beim ersten Mal bis zu 30 s): Fragen
+mehrere Prozesse eines neuen Programms gleichzeitig danach, bekommen sie von macOS nur Fehler, und das bis zu ihrem Ende. Einzeln:
 
 `build/Knips.app/Contents/MacOS/Knips --selftest <test> <ordner>` (läuft isoliert in `<ordner>/sandbox`; Einstellungen in der
 Domäne `de.birkgroup.knips.sandbox` (`UserDefaults.knips`), die jeder Test zu Beginn leert — die echte Domäne
@@ -56,6 +58,7 @@ Domäne `de.birkgroup.knips.sandbox` (`UserDefaults.knips`), die jeder Test zu B
 | `render` | Renderer: alle Werkzeuge, Zensurstile, Zuschnitt → PNG |
 | `detect` | Auto-Zensur (Vision + Muster) am Testbild; Pflicht: erfundener Stripe-Key und E-Mail in 1× und 2×, außerdem auf hohen (1400×7040, 1400×14080), breiten (7000×880) und 1×-Bildern (4K, Ultrawide) in jedem Fenster an der richtigen Stelle; „Text kopieren“ ohne doppelte Zeilen über Kachelnähte; jede Überschneidung mit Zensur oder gefüllter Form verdeckt |
 | `ui` / `selection` | Karten, Einstellungen, Auswahl-Overlay offscreen; `selection` auch: Overlay vor dem Standbild durchsichtig und nur abgedunkelt (Deckkraft 0,4, nie schwarz), mit Standbild deckend (`ui-auswahl-vor-standbild.png`); gehaltene Leertaste schaltet nur einmal um, Wiederholung von ⏎ nimmt nichts auf, Ziehen mit halben Punkten ergibt einen Bereich auf ganzen Punkten |
+| `placement` | Lage und Größe der Fenster, ohne sie zu zeigen: mittig wie bei macOS, aber auf dem Bildschirm mit der Maus; auf 1024 × 640 Punkten (MacBook mit „Größerer Text“, simuliert über `WindowPlacement.debugRoom`) passen Einstellungen, Verlauf, Editoren, Dialoge und Menü-Panel ganz auf den Bildschirm, eine gemerkte Lage bleibt, wo sie war; Knöpfe der Editoren lassen sich nicht stauchen. Bilder `klein-*.png` |
 | `cards` | Klicks auf eine Karte als echte Mausereignisse: Fläche öffnet, jeder Knopf nur seine Aktion; Raster mit mehreren Spalten trifft die richtige Karte |
 | `live [hell\|dunkel\|beide]` | Bild- und Video-Editor als echtes Fenster, 1 pt in der Bildschirmecke, per SCK fotografiert — je Darstellung breit, schmal (`EditorChrome.minWidth` 860 pt), Werkzeuge, Rahmen (+ Popover), Zuschneiden; einmal Zoom, schlaue Balken, ⌘⏎/⌘Z genau einmal, Klicks in Höhe der Titelleiste landen in der SwiftUI-Fläche (hitTest) |
 | `settings [bereich,…]` | Einstellungsfenster je Bereich hell und dunkel (`einstellungen-<bereich>[-dunkel].png`), Start mit simuliertem Bereit-Check (`start-offen*.png` drei Schritte offen, `start-bereit*.png`) und Zählung der offenen Schritte, Darstellung System/Hell/Dunkel → `NSApp.appearance`, Kürzel-Eingabe (Hinweis während der Aufnahme; was aus einem Tastendruck wird: ⇧A, A, ↖ (`kVK_Home`), F5, ⌦, ⌘⌫ werden Kürzel, Esc bricht ab, ⌫/⇧⌫ entfernen; ↖, ⇧A und Esc als echte Eingabe über den Tastatur-Monitor, ohne Kürzel in der Sandbox; gespeichert ↖ und ⇧A mit Hinweis, `einstellungen-shortcuts-einzeltaste*.png`), Eintippen der Anzeigedauer, Datenschutz mit Statistik an/aus und „In Bildschirmübertragungen verbergen“ (alle Fenster `sharingType .none`, auch neue; ScreenCaptureKit bekommt das Fenster dann leer; aus → `.readOnly`); Dialoge Zustimmung (⏎ entscheidet nichts), Freigabe, Kürzel-Übernahme (`zustimmung*.png`, `freigabe*.png`, `kuerzel-uebernehmen*.png`, nur gezeigt — übernimmt nie) |
@@ -67,7 +70,7 @@ Domäne `de.birkgroup.knips.sandbox` (`UserDefaults.knips`), die jeder Test zu B
 | `import` | Fremde Bilder ohne Fenster: PNG, TIFF, GIF, BMP, HEIC und JPEG in allen acht EXIF-Lagen stehen nach dem Öffnen aufrecht, ebenso aus der Zwischenablage (auch wenn dort nur JPEG liegt); kaputte Datei → Fehler ohne Eintrag; verschobene oder gelöschte Datei: Kopieren, Text kopieren, Anpinnen und „Im Finder zeigen“ sagen es, die Zwischenablage bleibt, Speichern im Editor legt sie neu an; „Letzter Bereich“ trifft nach einem Wechsel der Auflösung dieselbe Stelle oder gilt nicht mehr |
 | `track` | Mitlaufender Zensurbalken in scrollendem Video (Texterkennung prüft jeden Zeitpunkt) |
 | `stitch` | Scroll-Screenshot: Ausschnitte → exakt das Originalbild (Pixelvergleich); nur neue Zeilen im Speicher, Obergrenze, Anhängen und Zusammensetzen gleichzeitig, Nachzügler einer beendeten Aufnahme landen nie in der nächsten |
-| `safety` | Nichts geht unzensiert hinaus, nichts geht verloren (ohne Fenster, private Zwischenablage): „Kopieren“, „Fertig“ und Schließen warten auf die laufende Auto-Zensur; Texterkennung gescheitert → Warnung, nichts kopiert; Klick auf Text und gezogene Balken, bevor der Text erkannt ist (`debugHoldText`), auch nach „Widerrufen“; Beenden mit offenem Bild- und Video-Editor (zensierte Fassung in der Datei, Abfrage beim Video, Export wird nicht abgeschnitten); Video: gescheiterte Auto-Zensur und gescheitertes Speichern kopieren nichts, Löschen während des Speicherns, „Abbrechen“ ohne halbe Dateien, kein zweites Schreiben ohne Änderung; Auto-Zensur findet eine Adresse, die als einzige neue Zeile in stehendem Bild erscheint; Ablageordner gesperrt → Standardordner → Original in Knips, nächster Start legt es ab; Video ohne Eintrag und Aufnahme ohne Abschluss werden gerettet; Bild ohne Eintrag kommt mit seiner Aufnahmezeit zurück (ohne Platz erst beim nächsten Start), ein schon bearbeitetes bleibt in Knips; Ablageordner verschwindet vor „Fertig“ → Standardordner, nur gelöscht → neu angelegt; H.264-Größe höchstens 4096×2304 Pixel; kein Videobild wird gestaucht; der Encoder dieses Macs nimmt jede Größe an, auch 16 × 16 und 4096 × 16 |
+| `safety` | Nichts geht unzensiert hinaus, nichts geht verloren (ohne Fenster, private Zwischenablage): „Kopieren“, „Fertig“ und Schließen warten auf die laufende Auto-Zensur; Texterkennung gescheitert → Warnung, nichts kopiert, „Text kopieren“ in Editor und Karte sagt „Text nicht lesbar“ statt „Kein Text gefunden“; Klick auf Text und gezogene Balken, bevor der Text erkannt ist (`debugHoldText`), auch nach „Widerrufen“; Beenden mit offenem Bild- und Video-Editor (zensierte Fassung in der Datei, Abfrage beim Video, Export wird nicht abgeschnitten); Video: gescheiterte Auto-Zensur und gescheitertes Speichern kopieren nichts, Löschen während des Speicherns, „Abbrechen“ ohne halbe Dateien, kein zweites Schreiben ohne Änderung; Auto-Zensur findet eine Adresse, die als einzige neue Zeile in stehendem Bild erscheint; Ablageordner gesperrt → Standardordner → Original in Knips, nächster Start legt es ab; Video ohne Eintrag und Aufnahme ohne Abschluss werden gerettet; Bild ohne Eintrag kommt mit seiner Aufnahmezeit zurück (ohne Platz erst beim nächsten Start), ein schon bearbeitetes bleibt in Knips; Ablageordner verschwindet vor „Fertig“ → Standardordner, nur gelöscht → neu angelegt; H.264-Größe höchstens 4096×2304 Pixel; kein Videobild wird gestaucht; der Encoder dieses Macs nimmt jede Größe an, auch 16 × 16 und 4096 × 16 |
 | `robust` | Ablage und Abläufe ohne Bildschirm: JPEG über 65 535 px → PNG, Ausweichordner bei nicht erreichbarer Ablage, Schreibfehler werden gemeldet, Aufräumen (Frist, `$TMPDIR/Knips`), Beenden wartet auf Schreibvorgänge; Aufnahme-Zustände mit einer Attrappe (belegt ab dem Start, Abbruch während Start/Countdown, Schreibfehler am Anfang, mittendrin und beim Abschließen, Volume fast voll, Auflösung ändert sich mittendrin, Beenden während der Aufnahme); zwei Auslöser kurz nacheinander für „Bildschirm“ und „Letzter Bereich“ ergeben eine Aufnahme (Standbild aus dem Speicher, `CaptureCoordinator.debugStill`) |
 | `ocr-bench` | Tempo und Trefferzahl der Texterkennung auf Testbildern im Speicher (4K/5K 2× und 1× textreich, hohe/breite Bilder, ohne Text) |
 | `menu` / `history` | Menü-Panel (auch mit Hinweis auf ein Update: `menu-update.png`, `menu-update-verfuegbar.png`) und Verlauf-Fenster (Verlauf leer und mit Video, Maus über der neuesten Karte, hell und dunkel; leerer Filter) |
@@ -214,9 +217,10 @@ nächste Speichern, und das Schließen fragt danach. „Abbrechen“ neben dem F
 Speichern. Scheitert der Vorgang, auf den „Fertig“ oder „Kopieren“ wartet, oder wird er abgebrochen, passiert nichts weiter
 (`waitUntilIdle`): Sonst ginge das Video ohne die gesuchten Zensuren hinaus.
 
-macOS bereitet die Texterkennung für jede neue Programmfassung einmal vor: Unter macOS 27.3 (M5 Pro) dauerte die erste
-Erkennung nach dem Installieren 27–30 s, danach 0,1–0,2 s. `TextRecognizer.prepareOnce` erledigt das 6 s nach dem Start
-mit einem kleinen Bild im Hintergrund, einmal je Build und macOS-Version (`textRecognitionPrepared`).
+macOS bereitet die Texterkennung für jedes Programm einmal vor: Unter macOS 27.3 (M5 Pro) dauerte die erste Erkennung nach
+dem Installieren 24–33 s, nach einer Aktualisierung 4 s, danach 0,1–0,2 s. `TextRecognizer.prepareOnce` erledigt das 6 s nach dem
+Start mit einem kleinen Bild im Hintergrund, einmal je Build und macOS-Version (`textRecognitionPrepared`). Liest macOS gar
+nichts, sagt „Text kopieren“ das („Text nicht lesbar“) statt „Kein Text gefunden“ (`TextLayout.text(of:)`).
 
 ## Nutzungsstatistik (Opt-in)
 
@@ -354,6 +358,15 @@ Befehle, die das Auswahl-Overlay öffnen, nicht nebenbei testen — das Overlay 
 ## Oberfläche
 
 Menü-Panel (`UI/MenuPanel.swift`): dunkles Panel mit Raster.
+
+**Lage der Fenster** (`UI/WindowPlacement.swift`): Neue Fenster erscheinen auf dem Bildschirm mit der Maus, mittig wie bei macOS, und
+werden nie größer als der Platz zwischen Menüleiste und Dock (`NSWindow.place`). `NSWindow.center()` nimmt immer den ersten
+Bildschirm und lässt zu hohe Fenster unten hinausragen: Auf einem MacBook mit „Größerer Text“ (1024 × 640 Punkte) lag so das
+untere Fünftel der Einstellungen hinter dem Dock und unter dem Bildschirmrand. Einstellungen und Verlauf merken sich ihre Lage und
+rücken vor dem Zeigen nur herein, wenn der Bildschirm inzwischen kleiner ist (`fitToScreen`). SwiftUI-Inhalt kommt über `setContent` ins Fenster: Ein `NSHostingView` direkt
+als `contentView` ersetzt bei jedem Layout die Mindestgröße des Fensters durch seine eigene. Ist die Seitenleiste der
+Einstellungen zu hoch, rückt sie erst enger zusammen und scrollt dann. In den Leisten der Editoren behalten die Knöpfe ihre Breite
+(`fixedSize`); wird es eng, greift die nächste, kürzere Fassung der Leiste.
 
 Markensprache der App-Familie: `docs/design.md`, Werte nur aus `UI/Brand.swift`, Zeichen und
 Wortmarke `UI/BrandMark.swift`. Bausteine für die Fenster in `UI/Controls.swift`: `BrandToggle` (Schalter Königsblau),

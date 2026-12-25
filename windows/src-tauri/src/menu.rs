@@ -80,8 +80,9 @@ pub fn show(app: &AppHandle, anchor: Option<(i32, i32)>) {
     let Ok(window) = wm::ensure(app, &spec()) else { return };
     let (ax, ay) = anchor.unwrap_or_else(monitors::cursor_pos);
     let m = monitors::at_point(ax, ay);
-    let (w, h) = ((WIDTH * m.scale) as i32, (height() * m.scale) as i32);
-    let gap = (8.0 * m.scale) as i32;
+    let s = wm::scale(&m);
+    let (w, h) = ((WIDTH * s) as i32, (height() * s) as i32);
+    let gap = (8.0 * s) as i32;
     // Taskleiste unten (üblich): über dem Klickpunkt; oben: darunter; seitlich: daneben.
     let mut x = ax - w / 2;
     let mut y = if ay >= m.work.bottom() { m.work.bottom() - h - gap } else if ay < m.work.y { m.work.y + gap } else { ay - h - gap };
@@ -117,7 +118,8 @@ pub fn resize(app: &AppHandle, h: f64) {
     let Some(window) = wm::get(app, LABEL) else { return };
     let Ok(pos) = window.outer_position() else { return };
     let m = monitors::at_point(pos.x + 4, pos.y + 4);
-    let bottom = pos.y + (old * m.scale) as i32;
-    let y = if is_open(app) { bottom - (h * m.scale) as i32 } else { pos.y };
+    let s = wm::scale(&m);
+    let bottom = pos.y + (old * s) as i32;
+    let y = if is_open(app) { bottom - (h * s) as i32 } else { pos.y };
     wm::place(&window, &m, (WIDTH, h), (pos.x, y));
 }

@@ -222,7 +222,7 @@ impl Scroll {
 
     fn show_controls(&self, monitor: &Monitor, area: IRect) {
         let Ok(window) = wm::ensure(&knips().app, &wm::Spec::floating(PANEL, "scroll-controls", PANEL_SIZE)) else { return };
-        let s = monitor.scale;
+        let s = wm::scale(monitor);
         let (w, h) = ((PANEL_SIZE.0 * s) as i32, (PANEL_SIZE.1 * s) as i32);
         let gap = (12.0 * s) as i32;
         let work = monitor.work;

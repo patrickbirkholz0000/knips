@@ -43,6 +43,11 @@ dirs = "6"
 ureq = { version = "2.12", default-features = false, features = ["native-tls"] }
 native-tls = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+# Maßstab der Seiten (`wm::set_page_scale`), dieselbe Fassung wie in Tauri.
+webview2-com = "0.39"
+windows-core = "0.62"
+
 [features]
 default = []
 # Oberfläche aus der eingebauten Seite statt vom Entwicklungsserver (setzt `pnpm tauri build` selbst;

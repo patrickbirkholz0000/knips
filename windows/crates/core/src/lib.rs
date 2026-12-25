@@ -21,6 +21,7 @@ pub mod signature;
 pub mod stitch;
 pub mod telemetry;
 pub mod textlayout;
+pub mod textsize;
 pub mod tracker;
 pub mod update;
 pub mod videodetect;

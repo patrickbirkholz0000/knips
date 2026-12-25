@@ -1,28 +1,38 @@
 //! Abmelden, Neustart und Herunterfahren: Windows fragt jedes Programm (`WM_QUERYENDSESSION`) und beendet es kurz
 //! danach. Ein eigener Thread mit einem unsichtbaren Fenster nimmt die Frage an — so läuft der Haupt-Thread weiter, und
-//! offene Editoren können in dieser Zeit noch speichern. Dasselbe Fenster erfährt, wenn sich die Bildschirme ändern.
+//! offene Editoren können in dieser Zeit noch speichern. Dasselbe Fenster erfährt, wenn sich die Bildschirme oder die
+//! Textgröße ändern.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use windows::core::{w, HSTRING, PCWSTR};
+use windows::Foundation::TypedEventHandler;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, RegisterClassW, SetTimer, TranslateMessage, ENDSESSION_CRITICAL, MSG,
-    SPI_SETWORKAREA, WINDOW_EX_STYLE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, PostMessageW, RegisterClassW, SetTimer, TranslateMessage,
+    ENDSESSION_CRITICAL, MSG, SPI_SETWORKAREA, WINDOW_EX_STYLE, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
+use windows::UI::ViewManagement::UISettings;
+
+use super::system::text_scale;
 
 /// `Some(Grund)`: Knips ist noch nicht so weit; Windows zeigt den Grund und lässt den Nutzer entscheiden.
 type OnEnd = Box<dyn Fn() -> Option<String> + Send>;
 
-/// Bildschirme oder Taskleiste haben sich geändert (`watch_screens`).
+/// Bildschirme, Taskleiste oder Textgröße haben sich geändert (`watch_screens`).
 static ON_SCREENS: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 /// Beim An- und Abstecken meldet Windows mehrere Änderungen kurz nacheinander: erst reagieren, wenn Ruhe ist.
 const SETTLE_MS: u32 = 400;
 const SETTLE_TIMER: usize = 1;
+/// `UISettings` meldet eine andere Textgröße.
+const WM_TEXT_SCALE: u32 = WM_APP + 1;
+/// Textgröße bei der letzten Meldung (Bits von `text_scale`).
+static TEXT_SCALE: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static ON_END: RefCell<Option<OnEnd>> = const { RefCell::new(None) };
@@ -76,9 +86,9 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             LRESULT(0)
         }
         _ => {
-            // Auflösung, An- und Abstecken, Skalierung; Taskleiste verschoben oder eingeblendet.
-            let work_area = msg == WM_SETTINGCHANGE && wp.0 as u32 == SPI_SETWORKAREA.0;
-            if work_area || msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED {
+            // Auflösung, An- und Abstecken, Skalierung; Taskleiste verschoben oder eingeblendet; Textgröße.
+            let screens = matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED | WM_TEXT_SCALE);
+            if screens || msg == WM_SETTINGCHANGE && (wp.0 as u32 == SPI_SETWORKAREA.0 || other_text_scale()) {
                 // SAFETY: eigenes Fenster; ein laufender Zeitgeber beginnt von vorn.
                 unsafe { SetTimer(Some(hwnd), SETTLE_TIMER, SETTLE_MS, None) };
             }
@@ -88,9 +98,26 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     }
 }
 
-/// Ruft `on_change` auf, wenn sich Bildschirme, Auflösung, Skalierung oder der Arbeitsbereich (Taskleiste) geändert
-/// haben, einmal je Umbau. Braucht das Fenster von `watch_end`; die Funktion läuft in dessen Thread und darf ihn nicht
-/// aufhalten.
+/// Andere Textgröße als bei der letzten Frage?
+fn other_text_scale() -> bool {
+    let now = text_scale().to_bits();
+    TEXT_SCALE.swap(now, Ordering::SeqCst) != now
+}
+
+/// Meldungen über die Textgröße bestellen; sie kommen, solange der Rückgabewert lebt.
+fn watch_text_scale(hwnd: HWND) -> windows::core::Result<UISettings> {
+    let settings = UISettings::new()?;
+    let window = hwnd.0 as isize;
+    settings.TextScaleFactorChanged(&TypedEventHandler::new(move |_, _| {
+        // SAFETY: eigenes Fenster, es bleibt bis zum Ende des Prozesses.
+        unsafe { PostMessageW(Some(HWND(window as *mut _)), WM_TEXT_SCALE, WPARAM(0), LPARAM(0)) }
+    }))?;
+    Ok(settings)
+}
+
+/// Ruft `on_change` auf, wenn sich Bildschirme, Auflösung, Skalierung, der Arbeitsbereich (Taskleiste) oder die Textgröße
+/// geändert haben, einmal je Umbau. Braucht das Fenster von `watch_end`; die Funktion läuft in dessen Thread und darf ihn
+/// nicht aufhalten.
 pub fn watch_screens(on_change: impl Fn() + Send + Sync + 'static) {
     let _ = ON_SCREENS.set(Box::new(on_change));
 }
@@ -116,6 +143,8 @@ pub fn watch_end(on_end: impl Fn() -> Option<String> + Send + 'static) {
                 }
             };
             WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
+            other_text_scale();
+            let _text_scale = watch_text_scale(hwnd).inspect_err(|err| log::warn!("Textgröße wird nicht beobachtet: {err}"));
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);

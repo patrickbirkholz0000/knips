@@ -285,7 +285,7 @@ impl Drop for Restore {
 }
 
 /// Bildschirm umstellen und warten, bis Knips reagiert hat (`session::watch_screens` wartet 0,4 s auf Ruhe).
-fn switch(size: (i32, i32)) -> Result<()> {
+pub(crate) fn switch(size: (i32, i32)) -> Result<()> {
     testdisplay::set_resolution(size)?;
     if !eventually(5, || (monitors::primary().rect.width, monitors::primary().rect.height) == size) {
         bail!("Auflösung {}×{} kommt nicht an", size.0, size.1);

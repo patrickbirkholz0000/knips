@@ -38,6 +38,8 @@ pub struct Scene {
     pub selection: Option<RectF>,
     /// Unterkante des Arbeitsbereichs in pt (Hinweiszeile über der Taskleiste).
     pub work_bottom_pt: f64,
+    /// Textgröße aus den Einstellungen von Windows (1,0 bis 2,25): Hinweiszeile und Größenangabe wachsen mit.
+    pub text: f64,
 }
 
 // Maße der Pillen in pt.
@@ -373,15 +375,15 @@ impl Target {
                 }
 
                 let text = format!("{} × {}", sel_px.w.round() as i64, sel_px.h.round() as i64);
-                let lh = SIZE_PILL_H;
-                let lw = f.text_width(&f.fmt_size, &text).ceil() + 2.0 * SIZE_PILL_PAD;
+                let pill = RectF::new(0.0, 0.0, f.text_width(&f.fmt_size, &text).ceil() + 2.0 * SIZE_PILL_PAD, SIZE_PILL_H);
+                let (lw, lh) = (pill.w * s.text, pill.h * s.text);
                 // nie auf der Lupe (gleiche Bedingung wie Schritt 7)
                 let lupe: Vec<RectF> = match s.mouse {
                     Some((mx, my)) if !s.window_mode => layout::loupe_bounds(layout::loupe_origin((mx as f64 * k, my as f64 * k), bw, bh)).to_vec(),
                     _ => vec![],
                 };
                 let (lx, ly) = layout::size_label_origin_avoiding(sel, lw, lh, bw, bh, &lupe);
-                self.pill(&RectF::new(lx, ly, lw, lh), &f.fmt_size, &text);
+                self.grown(s.text, (lx, ly), || self.pill(&pill, &f.fmt_size, &text));
             }
 
             // 5. Fadenkreuz (nur auf dem Monitor mit Zeiger, nicht im Fenstermodus, nicht beim Ziehen)
@@ -413,15 +415,31 @@ impl Target {
         }
     }
 
+    /// Zeichnet um `by` vergrößert; `origin` ist dann die linke obere Ecke (0, 0).
+    unsafe fn grown(&self, by: f64, origin: (f64, f64), draw: impl FnOnce()) {
+        unsafe {
+            self.rt.SetTransform(&Matrix3x2 { M11: by as f32, M12: 0.0, M21: 0.0, M22: by as f32, M31: origin.0 as f32, M32: origin.1 as f32 });
+            draw();
+            self.rt.SetTransform(&Matrix3x2::identity());
+        }
+    }
+
     /// Dunkle Pille: „[Art] · Bereich ziehen · [Leertaste] Fenster · [⏎] Bildschirm · [Esc] Abbrechen“.
     unsafe fn draw_hint(&self, f: &Factories, s: &Scene, bw: f64) {
         unsafe {
             let (items, pw) = hint_layout(f, s.kind, s.window_mode);
-            let (hx, hy) = layout::hint_origin(bw, pw, HINT_H, s.work_bottom_pt);
+            let by = s.text.min((bw - 16.0) / pw).max(1.0);
+            self.grown(by, (0.0, 0.0), || self.draw_hint_items(f, &items, pw, bw / by, s.work_bottom_pt / by));
+        }
+    }
+
+    unsafe fn draw_hint_items(&self, f: &Factories, items: &[HintItem], pw: f64, bw: f64, work_bottom: f64) {
+        unsafe {
+            let (hx, hy) = layout::hint_origin(bw, pw, HINT_H, work_bottom);
             let hx = hx.max(8.0);
             self.rounded(&RectF::new(hx, hy, pw, HINT_H), HINT_H / 2.0, brand::PILL, brand::PILL_LINE);
             let mid = hy + HINT_H / 2.0;
-            for item in &items {
+            for item in items {
                 match *item {
                     HintItem::Title(x, w, t) => self.text(&f.fmt_title, t, &RectF::new(hx + x, hy, w, HINT_H), brand::PILL_INK),
                     HintItem::Text(x, w, t) => self.text(&f.fmt_hint, t, &RectF::new(hx + x, hy, w, HINT_H), brand::PILL_INK),

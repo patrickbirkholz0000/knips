@@ -618,7 +618,7 @@ impl Recording {
 
     fn show_countdown(&self, monitor: &Monitor, area: IRect) {
         let Ok(window) = wm::ensure(&knips().app, &wm::Spec::floating(COUNTDOWN, "rec-countdown", COUNTDOWN_SIZE)) else { return };
-        let s = monitor.scale;
+        let s = wm::scale(monitor);
         let (w, h) = ((COUNTDOWN_SIZE.0 * s) as i32, (COUNTDOWN_SIZE.1 * s) as i32);
         wm::place(&window, monitor, COUNTDOWN_SIZE, (area.x + (area.width - w) / 2, area.y + (area.height - h) / 2));
         wm::show(&window);
@@ -628,7 +628,7 @@ impl Recording {
     fn show_controls(&self, monitor: &Monitor, area: IRect, full: bool, sources: SoundSources) {
         let size = (CONTROLS_SIZE.0 + CONTROLS_SOURCE * (sources.microphone as u32 + sources.system as u32) as f64, CONTROLS_SIZE.1);
         let Ok(window) = wm::ensure(&knips().app, &wm::Spec::floating(CONTROLS, "rec-controls", size)) else { return };
-        let s = monitor.scale;
+        let s = wm::scale(monitor);
         let (w, h) = ((size.0 * s) as i32, (size.1 * s) as i32);
         let gap = (12.0 * s) as i32;
         let work = monitor.work;

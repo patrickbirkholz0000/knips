@@ -997,6 +997,12 @@ pub mod testdisplay {
     pub fn set_scale(name: &str, percent: u32) -> Result<()> {
         bail!("Skalierung {percent} % auf {name} gibt es nur unter Windows")
     }
+    pub fn set_text_scale(percent: u32) -> Result<()> {
+        bail!("Textgröße {percent} % gibt es nur unter Windows")
+    }
+    pub fn set_contrast_theme(on: bool) -> Result<()> {
+        bail!("Kontrastdesign ({on}) gibt es nur unter Windows")
+    }
 }
 
 pub mod testusage {
@@ -1008,11 +1014,11 @@ pub mod testusage {
 }
 
 pub mod session {
-    //! Abmelden, Neustart und Herunterfahren; Änderungen an den Bildschirmen.
+    //! Abmelden, Neustart und Herunterfahren; Änderungen an den Bildschirmen und an der Textgröße.
 
-    /// Ruft `on_change` auf, wenn sich Bildschirme, Auflösung, Skalierung oder der Arbeitsbereich (Taskleiste) geändert
-    /// haben, einmal je Umbau. Braucht das Fenster von `watch_end`; die Funktion läuft in dessen Thread und darf ihn
-    /// nicht aufhalten.
+    /// Ruft `on_change` auf, wenn sich Bildschirme, Auflösung, Skalierung, der Arbeitsbereich (Taskleiste) oder die Textgröße
+    /// geändert haben, einmal je Umbau. Braucht das Fenster von `watch_end`; die Funktion läuft in dessen Thread und darf
+    /// ihn nicht aufhalten.
     pub fn watch_screens(on_change: impl Fn() + Send + Sync + 'static) {
         let _ = on_change;
     }
@@ -1085,7 +1091,13 @@ pub mod autostart {
 }
 
 pub mod system {
-    //! Angaben für die Nutzungsstatistik, wer Knips gestartet hat, freier Speicherplatz, gedrückte Maustasten.
+    //! Angaben für die Nutzungsstatistik, wer Knips gestartet hat, freier Speicherplatz, gedrückte Maustasten, eingestellte
+    //! Textgröße.
+
+    /// Textgröße aus den Einstellungen von Windows (Barrierefreiheit), 1,0 bis 2,25.
+    pub fn text_scale() -> f64 {
+        1.0
+    }
 
     /// Hält jemand gerade eine Maustaste gedrückt?
     pub fn mouse_down() -> bool {

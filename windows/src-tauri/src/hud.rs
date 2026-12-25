@@ -81,10 +81,11 @@ impl Hud {
         let k = knips();
         let window = wm::ensure(&k.app, &spec()).ok()?;
         let m = monitors::at_cursor();
-        let w = (SIZE.0 * m.scale) as i32;
-        let h = (SIZE.1 * m.scale) as i32;
+        let s = wm::scale(&m);
+        let w = (SIZE.0 * s) as i32;
+        let h = (SIZE.1 * s) as i32;
         // Mac: 64 pt über dem unteren Rand des sichtbaren Bereichs.
-        let origin = (m.work.x + (m.work.width - w) / 2, m.work.bottom() - (64.0 * m.scale) as i32 - h);
+        let origin = (m.work.x + (m.work.width - w) / 2, m.work.bottom() - (64.0 * s) as i32 - h);
         wm::place(&window, &m, SIZE, origin);
         let _ = window.set_ignore_cursor_events(true);
         #[cfg(feature = "dev")]

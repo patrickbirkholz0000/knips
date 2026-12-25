@@ -4,22 +4,29 @@
 use std::mem::size_of;
 
 use anyhow::{bail, ensure, Context, Result};
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, SetDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_HEADER,
     DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE,
     DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE_0, SDC_APPLY, SDC_TOPOLOGY_EXTEND,
 };
-use windows::Win32::Foundation::POINTL;
+use windows::Win32::Foundation::{LPARAM, POINTL, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_NORESET, CDS_TYPE, CDS_UPDATEREGISTRY, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DMDO_90,
     DMDO_DEFAULT, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH, DM_POSITION, ENUM_DISPLAY_SETTINGS_MODE,
+};
+use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD};
+use windows::Win32::UI::Accessibility::{HCF_AVAILABLE, HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SendMessageTimeoutW, SystemParametersInfoW, HWND_BROADCAST, SMTO_ABORTIFHUNG, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETHIGHCONTRAST, WM_SETTINGCHANGE,
 };
 
 use knips_core::RgbaImage;
 
 use super::d3d::{item_for_monitor, Wgc};
 use super::hdr;
+use super::system::ACCESSIBILITY;
+use super::util::wide;
 use crate::types::{IRect, Monitor};
 
 fn mode() -> DEVMODEW {
@@ -183,6 +190,29 @@ struct ReadScale {
 struct WriteScale {
     header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
     relative: i32,
+}
+
+/// Textgröße in Prozent (100 bis 225) wie unter Einstellungen → Barrierefreiheit.
+pub fn set_text_scale(percent: u32) -> Result<()> {
+    // SAFETY: DWORD-Wert mit seiner Länge; die Rundmeldung wartet höchstens eine Sekunde je Fenster.
+    unsafe {
+        RegSetKeyValueW(HKEY_CURRENT_USER, ACCESSIBILITY, w!("TextScaleFactor"), REG_DWORD.0, Some(&percent as *const u32 as *const _), 4).ok()?;
+        let _ = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None);
+    }
+    Ok(())
+}
+
+/// Kontrastdesign ein- oder ausschalten.
+pub fn set_contrast_theme(on: bool) -> Result<()> {
+    let mut scheme = wide("High Contrast Black");
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        dwFlags: if on { HCF_AVAILABLE | HCF_HIGHCONTRASTON } else { HCF_AVAILABLE },
+        lpszDefaultScheme: PWSTR(scheme.as_mut_ptr()),
+    };
+    // SAFETY: Struktur mit ihrer Größe; der Name lebt bis nach dem Aufruf.
+    unsafe { SystemParametersInfoW(SPI_SETHIGHCONTRAST, contrast.cbSize, Some(&mut contrast as *mut _ as *mut _), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) }
+        .context("Kontrastdesign umstellen")
 }
 
 fn header(name: &str, kind: i32, size: usize) -> Result<DISPLAYCONFIG_DEVICE_INFO_HEADER> {

@@ -3,7 +3,7 @@
 param(
   [string]$Exe = "target/release/knips.exe",
   [string]$Out = "shots",
-  [string[]]$Tests = @("detect", "output", "selection", "firstshot", "capture", "record", "track", "video", "perf", "hotkeys", "hotkeyrecord", "clipboard", "import", "overlay", "telemetry", "render", "ui", "links", "nomedia", "oldwin", "sharing", "storage", "safety", "quit", "crash", "cards", "update", "output+", "import+", "video+", "storage+", "safety+", "crash+", "cards+", "screens", "soak", "sound", "audio", "monitors")
+  [string[]]$Tests = @("detect", "output", "selection", "firstshot", "capture", "record", "track", "video", "perf", "hotkeys", "hotkeyrecord", "clipboard", "import", "overlay", "telemetry", "render", "ui", "links", "nomedia", "oldwin", "sharing", "storage", "safety", "quit", "crash", "cards", "update", "output+", "import+", "video+", "storage+", "safety+", "crash+", "cards+", "screens", "soak", "sound", "audio", "monitors", "access")
 )
 # Auswahl als eine Zeichenkette („selection firstshot ui“ oder mit Kommas), z. B. aus der CI.
 if ($Tests.Count -eq 1 -and $Tests[0] -match "[\s,]") { $Tests = $Tests[0] -split "[\s,]+" | Where-Object { $_ } }

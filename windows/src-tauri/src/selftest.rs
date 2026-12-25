@@ -45,8 +45,9 @@ use crate::settings::SettingsStore;
 use crate::store::Store;
 use crate::wm;
 
-const WINDOW_TESTS: [&str; 16] =
-    ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit", "crash", "cards", "screens", "audio", "monitors", "soak"];
+const WINDOW_TESTS: [&str; 17] = [
+    "ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit", "crash", "cards", "screens", "audio", "monitors", "soak", "access",
+];
 
 /// Kindprozess von `links`: Knips mit `knips://pin` als einzigem Argument gestartet. Nach dem Start (und
 /// einer Pause, in der eine verspätete zweite Meldung ankäme) muss genau ein Aufruf angekommen sein.
@@ -141,9 +142,10 @@ pub fn run(args: &[String]) -> Option<i32> {
         match test.as_str() {
             "nomedia" => std::env::set_var("KNIPS_TEST_NO_MEDIA", "1"),
             "oldwin" => std::env::set_var("KNIPS_TEST_OLD_WINDOWS", "1"),
-            // Feed-Server und Testkanal, bevor die App die Konfiguration des Updaters liest.
-            "update" => {
-                if let Err(err) = crate::selftest_update::prepare() {
+            // Feed-Server und Testkanal, bevor die App die Konfiguration des Updaters liest; Textgröße, bevor WebView2 sie liest.
+            "update" | "access" => {
+                let prepared = if test == "update" { crate::selftest_update::prepare() } else { crate::selftest_access::prepare() };
+                if let Err(err) = prepared {
                     println!("FEHLER: {err:#}");
                     return Some(1);
                 }
@@ -198,7 +200,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     })
 }
 
-fn write(image: &RgbaImage, path: &Path) -> Result<()> {
+pub(crate) fn write(image: &RgbaImage, path: &Path) -> Result<()> {
     std::fs::write(path, imageops::encode(image, ImageFormat::Png)?)?;
     println!("→ {} ({}×{})", path.display(), image.width(), image.height());
     Ok(())
@@ -1912,6 +1914,7 @@ pub fn after_setup(app: &AppHandle) {
             "audio" => crate::selftest_audio::audio(&app, &out),
             "monitors" => crate::selftest_monitors::monitors(&app, &out),
             "soak" => crate::selftest_soak::soak(&app),
+            "access" => crate::selftest_access::access(&app, &out),
             "startlink" => start_link_result(),
             _ => Ok(()),
         };

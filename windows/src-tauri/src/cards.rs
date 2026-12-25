@@ -40,7 +40,7 @@ struct Inner {
     /// Generation je Ausblende-Zeitgeber; ein älterer Zeitgeber tut nichts.
     timers: HashMap<Id, u64>,
     generation: u64,
-    /// Panelgröße und klickbare Flächen (logische Pixel, oben links).
+    /// Panelgröße und klickbare Flächen (Punkte der Seite, oben links).
     size: (f64, f64),
     hit: Vec<Rect>,
     visible: bool,
@@ -66,7 +66,7 @@ impl Cards {
     pub fn show(&self, item: CaptureItem, monitor: Monitor) {
         // `monitor` stammt vom Beginn der Aufnahme. Endet sie, weil sich der Bildschirm geändert hat, gilt der von jetzt.
         let monitor = monitors::current(&monitor).unwrap_or_else(monitors::at_cursor);
-        let (w, h) = monitor.work_points();
+        let (w, h) = wm::room(&monitor);
         let (rows, columns) = cards::grid(w, h);
         {
             let mut inner = self.inner.lock();
@@ -120,7 +120,7 @@ impl Cards {
             let mut inner = self.inner.lock();
             let Some(before) = inner.monitor.take() else { return };
             let monitor = monitors::current(&before).unwrap_or_else(monitors::at_cursor);
-            let (w, h) = monitor.work_points();
+            let (w, h) = wm::room(&monitor);
             let (rows, columns) = cards::grid(w, h);
             inner.rows = rows;
             inner.monitor = Some(monitor);
@@ -263,7 +263,7 @@ impl Cards {
             self.hide();
             return;
         }
-        let s = monitor.scale;
+        let s = wm::scale(&monitor);
         let margin = (cards::MARGIN * s).round() as i32;
         let h = (height * s).round() as i32;
         wm::place(&window, &monitor, (width, height), (monitor.work.x + margin, monitor.work.bottom() - margin - h));
@@ -282,7 +282,8 @@ impl Cards {
     fn hit_test(&self, x: i32, y: i32, origin: (i32, i32)) -> bool {
         let inner = self.inner.lock();
         let Some(m) = inner.monitor.as_ref() else { return false };
-        let p = knips_core::geometry::Point::new((x - origin.0) as f64 / m.scale, (y - origin.1) as f64 / m.scale);
+        let s = wm::scale(m);
+        let p = knips_core::geometry::Point::new((x - origin.0) as f64 / s, (y - origin.1) as f64 / s);
         inner.hit.iter().any(|r| r.contains(p))
     }
 

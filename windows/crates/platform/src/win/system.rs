@@ -1,5 +1,5 @@
 //! Angaben für die Nutzungsstatistik (Windows-Version, Anzeigesprache), wer Knips gestartet hat, freier Speicherplatz,
-//! gedrückte Maustasten.
+//! gedrückte Maustasten, eingestellte Textgröße.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetFileVersionInf
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -19,6 +19,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, 
 use super::util::{from_wide, wide, wide_path};
 
 const CURRENT_VERSION: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+/// Einstellungen → Barrierefreiheit → Textgröße (`TextScaleFactor`, in Prozent).
+pub(crate) const ACCESSIBILITY: PCWSTR = w!("Software\\Microsoft\\Accessibility");
 
 fn dword(name: PCWSTR) -> Option<u32> {
     let mut data = 0u32;
@@ -61,6 +63,17 @@ pub fn ui_language() -> String {
     } else {
         String::new()
     }
+}
+
+/// Textgröße aus den Einstellungen von Windows (Barrierefreiheit), 1,0 bis 2,25.
+pub fn text_scale() -> f64 {
+    let mut data = 0u32;
+    let mut len = 4u32;
+    // SAFETY: data/len gültig, DWORD-Wert.
+    let err = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, ACCESSIBILITY, w!("TextScaleFactor"), RRF_RT_REG_DWORD, None, Some(&mut data as *mut u32 as *mut _), Some(&mut len))
+    };
+    if err.0 == 0 { (f64::from(data) / 100.0).clamp(1.0, 2.25) } else { 1.0 }
 }
 
 /// Hält jemand gerade eine Maustaste gedrückt? Links oder rechts, denn wer sie vertauscht hat, zieht mit der rechten.

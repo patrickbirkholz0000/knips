@@ -350,8 +350,8 @@ pub fn setup(app: &AppHandle) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Bildschirm ab- oder angesteckt, Auflösung, Skalierung oder Taskleiste geändert (eigener Thread). Das Auswahl-Overlay
-/// bricht von selbst ab, eine Bildschirmaufnahme läuft weiter, solange es ihren Bereich noch gibt.
+/// Bildschirm ab- oder angesteckt, Auflösung, Skalierung, Taskleiste oder Textgröße geändert (eigener Thread). Das
+/// Auswahl-Overlay bricht von selbst ab, eine Bildschirmaufnahme läuft weiter, solange es ihren Bereich noch gibt.
 fn screens_changed() {
     let Some(k) = try_knips() else { return };
     let screens: Vec<String> = knips_platform::monitors::list()
@@ -359,6 +359,7 @@ fn screens_changed() {
         .map(|m| format!("{} {}×{} bei {},{} ({} %)", m.name, m.rect.width, m.rect.height, m.rect.x, m.rect.y, (m.scale * 100.0).round()))
         .collect();
     log::info!("Bildschirme geändert: {}", screens.join(" · "));
+    wm::text_scale_changed(&k.app);
     k.recording.screens_changed();
     k.scroll.screens_changed();
     k.cards.screens_changed();
@@ -469,6 +470,7 @@ pub fn handle_url(url: &str) {
 /// Fenster eines Editors/Videos usw. ist zu → Zustand aufräumen.
 pub fn on_window_destroyed(label: &str) {
     let k = knips();
+    wm::forget(label);
     if let Some(n) = label.strip_prefix("pin-").and_then(|n| n.parse::<u32>().ok()) {
         k.pins.remove(n);
     }

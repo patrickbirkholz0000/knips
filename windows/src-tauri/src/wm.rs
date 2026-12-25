@@ -1,13 +1,18 @@
 //! Fenster anlegen, platzieren, zeigen. Alle Knips-Fenster sind Web-Fenster derselben Seite
 //! (`index.html#/<ansicht>`), nur das Auswahl-Overlay und die Aufnahmerahmen sind nativ.
 
+use std::collections::BTreeMap;
 #[cfg(feature = "dev")]
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use anyhow::Result;
-use knips_platform::{monitors, IRect, Monitor};
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use knips_core::textsize;
+use knips_platform::{monitors, system, IRect, Monitor};
+use parking_lot::Mutex;
+use tauri::{
+    AppHandle, LogicalUnit, Manager, PhysicalPosition, PhysicalSize, PixelUnit, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowSizeConstraints,
+};
 
 use crate::paths;
 
@@ -16,7 +21,7 @@ pub struct Spec {
     pub label: String,
     pub route: String,
     pub title: String,
-    /// Logische Pixel.
+    /// Punkte der Seite (`scale`).
     pub size: (f64, f64),
     pub min_size: Option<(f64, f64)>,
     pub max_size: Option<(f64, f64)>,
@@ -78,21 +83,19 @@ pub fn ensure(app: &AppHandle, spec: &Spec) -> Result<WebviewWindow> {
         return Ok(w);
     }
     let url = WebviewUrl::App(format!("index.html#/{}", spec.route.trim_start_matches('/')).into());
+    // Tauri rechnet mit der Skalierung des Bildschirms, aber ohne die Textgröße.
+    let monitor = monitors::at_cursor();
+    let page = Page { grown: growth(&spec.label, &monitor), min: spec.min_size, max: spec.max_size };
     let mut b = WebviewWindowBuilder::new(app, &spec.label, url)
         .title(&spec.title)
-        .inner_size(spec.size.0, spec.size.1)
+        .inner_size(spec.size.0 * page.grown, spec.size.1 * page.grown)
+        .inner_size_constraints(page.limits(&monitor))
         .visible(false)
         .resizable(spec.resizable)
         .decorations(spec.decorated)
         // HTML-Ziehen startet natives Herausziehen (`item_start_drag`); Tauris Dateiablage würde stören.
         .disable_drag_drop_handler()
         .incognito(spec.incognito);
-    if let Some((w, h)) = spec.min_size {
-        b = b.min_inner_size(w, h);
-    }
-    if let Some((w, h)) = spec.max_size {
-        b = b.max_inner_size(w, h);
-    }
     if spec.dark {
         b = b.theme(Some(tauri::Theme::Dark));
     }
@@ -108,8 +111,164 @@ pub fn ensure(app: &AppHandle, spec: &Spec) -> Result<WebviewWindow> {
             .minimizable(false);
     }
     let window = b.build()?;
+    PAGES.lock().insert(spec.label.clone(), page);
+    set_page_scale(&window, window.scale_factor().unwrap_or(monitor.scale) * page.grown);
     apply_capture_policy(&window);
     Ok(window)
+}
+
+// ---------------------------------------------------------------- Maßstab
+//
+// Ein Punkt der Seiten (CSS-Pixel) ist so groß wie bei Windows üblich: Skalierung des Bildschirms mal Textgröße (Einstellungen →
+// Barrierefreiheit). WebView2 rechnet von sich aus genauso, die Fenster aber nicht: Bei größerem Text waren Menü, Karten und
+// Einstellungen deshalb abgeschnitten. Knips setzt den Maßstab der Seiten selbst und lässt die Fenster mitwachsen, höchstens so
+// weit, wie der Bildschirm reicht (`textsize::factor`). Angepinnte Bilder bleiben so groß wie auf dem Bildschirm.
+
+/// Textgröße, nach der sich alle Fenster richten (Bits); 0 = noch nicht gelesen.
+static TEXT: AtomicU64 = AtomicU64::new(0);
+
+/// Was Knips von jedem Fenster weiß.
+static PAGES: Mutex<BTreeMap<String, Page>> = Mutex::new(BTreeMap::new());
+
+#[derive(Clone, Copy)]
+struct Page {
+    /// Um wie viel das Fenster gerade mitgewachsen ist.
+    grown: f64,
+    /// Kleinste und größte Größe, in Punkten der Seite.
+    min: Option<(f64, f64)>,
+    max: Option<(f64, f64)>,
+}
+
+impl Page {
+    fn of(label: &str) -> Self {
+        PAGES.lock().get(label).copied().unwrap_or(Self { grown: 1.0, min: None, max: None })
+    }
+
+    /// Dieselben Grenzen für das Fenster, die kleinste nie größer als der Bildschirm.
+    fn limits(&self, monitor: &Monitor) -> WindowSizeConstraints {
+        let unit = |points: f64| PixelUnit::Logical(LogicalUnit::new(points * self.grown));
+        let min = self.min.map(|size| within(size, monitor));
+        WindowSizeConstraints {
+            min_width: min.map(|(w, _)| unit(w)),
+            min_height: min.map(|(_, h)| unit(h)),
+            max_width: self.max.map(|(w, _)| unit(w)),
+            max_height: self.max.map(|(_, h)| unit(h)),
+        }
+    }
+}
+
+fn text() -> f64 {
+    match TEXT.load(Ordering::SeqCst) {
+        0 => {
+            let now = system::text_scale();
+            TEXT.store(now.to_bits(), Ordering::SeqCst);
+            now
+        }
+        bits => f64::from_bits(bits),
+    }
+}
+
+/// Um wie viel ein Fenster auf diesem Bildschirm mitwächst.
+fn growth(label: &str, monitor: &Monitor) -> f64 {
+    if label.starts_with("pin-") { 1.0 } else { textsize::factor(text(), monitor.work_points()) }
+}
+
+/// Pixel je Punkt der Seiten auf diesem Bildschirm (außer in angepinnten Bildern).
+pub fn scale(monitor: &Monitor) -> f64 {
+    monitor.scale * growth("", monitor)
+}
+
+/// Arbeitsbereich in Punkten der Seiten.
+pub fn room(monitor: &Monitor) -> (f64, f64) {
+    let s = scale(monitor);
+    (monitor.work.width as f64 / s, monitor.work.height as f64 / s)
+}
+
+/// Größe in Punkten, höchstens 90 % des Bildschirms: Titelleiste und Rand kommen noch dazu.
+fn within(size: (f64, f64), monitor: &Monitor) -> (f64, f64) {
+    let (w, h) = room(monitor);
+    (size.0.min(w * 0.9), size.1.min(h * 0.9))
+}
+
+/// Das Fenster liegt auf diesem Bildschirm und wächst dort um `grown` mit: Maßstab der Seite und Grenzen der Größe anpassen.
+fn fit_page(window: &WebviewWindow, monitor: &Monitor, grown: f64) {
+    let before = Page::of(window.label());
+    let page = Page { grown, ..before };
+    PAGES.lock().insert(window.label().to_string(), page);
+    set_page_scale(window, monitor.scale * grown);
+    // Neue Grenzen heben „Maximiert“ auf.
+    if grown != before.grown && (page.min.is_some() || page.max.is_some()) && !window.is_maximized().unwrap_or(false) {
+        let _ = window.set_size_constraints(page.limits(monitor));
+    }
+}
+
+/// Das Fenster liegt jetzt auf einem Bildschirm mit dieser Skalierung. Seine Größe hat Tauri schon angepasst.
+pub fn scale_changed(label: &str, monitor_scale: f64) {
+    if let Some(window) = crate::app::try_knips().and_then(|k| get(&k.app, label)) {
+        set_page_scale(&window, monitor_scale * Page::of(label).grown);
+    }
+}
+
+pub fn forget(label: &str) {
+    PAGES.lock().remove(label);
+}
+
+/// Vielleicht steht in Windows eine andere Textgröße: Offene Fenster wachsen oder schrumpfen mit. Karten, Menü und was zur Aufnahme
+/// gehört, bekommen Lage und Größe ohnehin jedes Mal neu (`place`).
+pub fn text_scale_changed(app: &AppHandle) {
+    let (before, now) = (text(), system::text_scale());
+    if now == before {
+        return;
+    }
+    log::info!("Textgröße {} % → {} %", before * 100.0, now * 100.0);
+    TEXT.store(now.to_bits(), Ordering::SeqCst);
+    for window in app.webview_windows().values() {
+        let label = window.label();
+        if label == crate::cards::LABEL || label == crate::menu::LABEL || CAPTURE_CHROME.contains(&label) {
+            continue;
+        }
+        let (Ok(pos), Ok(size), Ok(inner)) = (window.outer_position(), window.outer_size(), window.inner_size()) else { continue };
+        let monitor = monitors::at_point(pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
+        let grown = growth(label, &monitor);
+        let by = grown / Page::of(label).grown;
+        fit_page(window, &monitor, grown);
+        if by == 1.0 || window.is_maximized().unwrap_or(false) {
+            continue;
+        }
+        // Höchstens 90 % des Platzes, wie beim Öffnen; was schon größer ist, bleibt so.
+        let fit = |now: u32, room: i32| (now as f64 * by).min((room as f64 * 0.9).max(now as f64)).round() as u32;
+        let _ = window.set_size(PhysicalSize::new(fit(inner.width, monitor.work.width), fit(inner.height, monitor.work.height)));
+        // Unten und rechts nicht über den Rand.
+        if let Ok(size) = window.outer_size() {
+            let x = pos.x.min(monitor.work.right() - size.width as i32).max(monitor.work.x);
+            let y = pos.y.min(monitor.work.bottom() - size.height as i32).max(monitor.work.y);
+            if (x, y) != (pos.x, pos.y) {
+                let _ = window.set_position(PhysicalPosition::new(x, y));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn set_page_scale(window: &WebviewWindow, scale: f64) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
+    use windows_core::Interface;
+    let label = window.label().to_string();
+    let _ = window.with_webview(move |view| {
+        // SAFETY: Aufrufe auf dem Hauptthread, dem der Controller gehört.
+        let set = view.controller().cast::<ICoreWebView2Controller3>().and_then(|page| unsafe {
+            page.SetShouldDetectMonitorScaleChanges(false)?;
+            page.SetRasterizationScale(scale)
+        });
+        if let Err(err) = set {
+            log::warn!("Maßstab von {label} nicht gesetzt: {err}");
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn set_page_scale(window: &WebviewWindow, scale: f64) {
+    let _ = (window, scale);
 }
 
 // ---------------------------------------------------------------- Aufnahmen und Bildschirmübertragungen
@@ -268,12 +427,14 @@ pub fn hwnd(window: &WebviewWindow) -> Option<isize> {
     }
 }
 
-/// Fenster auf einem Monitor platzieren: Größe in logischen Pixeln, Ursprung physisch.
-pub fn place(window: &WebviewWindow, monitor: &Monitor, logical: (f64, f64), origin: (i32, i32)) {
-    let size = PhysicalSize::new((logical.0 * monitor.scale).round() as u32, (logical.1 * monitor.scale).round() as u32);
+/// Fenster auf einem Monitor platzieren: Größe in Punkten der Seite (`scale`), Ursprung physisch.
+pub fn place(window: &WebviewWindow, monitor: &Monitor, points: (f64, f64), origin: (i32, i32)) {
+    let grown = growth(window.label(), monitor);
+    let s = monitor.scale * grown;
     // Erst auf den Zielmonitor schieben (Windows passt die Größe beim DPI-Wechsel an), dann Größe setzen.
     let _ = window.set_position(PhysicalPosition::new(origin.0, origin.1));
-    let _ = window.set_size(size);
+    fit_page(window, monitor, grown);
+    let _ = window.set_size(PhysicalSize::new((points.0 * s).round() as u32, (points.1 * s).round() as u32));
     let _ = window.set_position(PhysicalPosition::new(origin.0, origin.1));
 }
 
@@ -289,10 +450,11 @@ pub fn pull_in(window: &WebviewWindow) {
 }
 
 /// Mittig auf dem Monitor mit der Maus, die Titelleiste immer erreichbar.
-pub fn center_on_cursor_monitor(window: &WebviewWindow, logical: (f64, f64)) {
+pub fn center_on_cursor_monitor(window: &WebviewWindow, points: (f64, f64)) {
     let m = monitors::at_cursor();
+    let s = scale(&m);
     let origin = |w: i32, h: i32| (m.work.x + (m.work.width - w) / 2, m.work.y + ((m.work.height - h) / 2).max(0));
-    place(window, &m, logical, origin((logical.0 * m.scale) as i32, (logical.1 * m.scale) as i32));
+    place(window, &m, points, origin((points.0 * s) as i32, (points.1 * s) as i32));
     // Mit Titelleiste und Rahmen ist das Fenster größer als sein Inhalt.
     if let Ok(outer) = window.outer_size() {
         let (x, y) = origin(outer.width as i32, outer.height as i32);
@@ -307,10 +469,7 @@ pub fn open(app: &AppHandle, mut spec: Spec) -> Result<WebviewWindow> {
         present(&w);
         return Ok(w);
     }
-    let (ww, wh) = monitors::at_cursor().work_points();
-    let fit = |(w, h): (f64, f64)| (w.min(ww * 0.9), h.min(wh * 0.9));
-    spec.size = fit(spec.size);
-    spec.min_size = spec.min_size.map(fit);
+    spec.size = within(spec.size, &monitors::at_cursor());
     let window = ensure(app, &spec)?;
     center_on_cursor_monitor(&window, spec.size);
     present(&window);

@@ -58,6 +58,12 @@ Mindestgröße. Auf 1080p bei 175 % oder 1366 × 768 bei 125 % bleiben keine 570
 früher unten hinaus. Unter 620 Punkten Höhe rückt ihre Seitenleiste enger zusammen, damit alle Bereiche ohne Scrollen zu sehen sind.
 Fenster immer über `wm::present` (nach vorn) oder `wm::show` zeigen, nie mit `window.show()` allein (siehe „Bildschirmübertragungen“).
 
+**Textgröße** (Windows: Einstellungen → Barrierefreiheit, 100 bis 225 %): WebView2 vergrößert die Seiten danach, die Fenster aber nicht. Bis
+1.0.2 waren sie deshalb abgeschnitten, vom Menü blieben bei 150 % zwei Drittel. Knips setzt den Maßstab der Seiten selbst (Skalierung des
+Bildschirms mal Textgröße, `wm::set_page_scale`) und lässt die Fenster im selben Maß wachsen, höchstens so weit, dass alle auf den
+Bildschirm passen (`knips_core::textsize`). Größen in Punkten deshalb mit `wm::scale` und `wm::room` umrechnen, nicht mit `monitor.scale` und
+`work_points()`. Angepinnte Bilder bleiben so groß wie auf dem Bildschirm, im Auswahl-Overlay wächst nur die Schrift.
+
 Gemeinsame Bausteine in `src/shared/ui` (`index.tsx` + `ui.css`, Präfix `k-`): `Switch` (Königsblau), `Segmented`,
 `Select`, `Checkbox`, `Button` (`primary` Tinte / `secondary` / `text`), `KeyCap` und `Keys` (Kürzel-Text →
 Tastenkappen in Mono), `Overline` (Mono-Versalien), `Card`, `Section` (Titel 17 + Karte + Satz), `Row` (Titel,
@@ -128,6 +134,7 @@ Alle zusammen: `scripts/selftest.ps1` (macht die CI). Nur einige in der CI, ohne
 | `audio` | Ton im Video mit erzeugten Tönen (nur Windows): Mikrofon und Computerton gemischt in einer Spur, auf 5 ms am Bild, auch im gekürzten Export und wenn der Hardware-Encoder nach drei Bildern aufgibt; nur Mikrofon, nur Computerton, keins von beidem; Symbole in der Leiste (`leiste-ton.png`), Hinweis und Erklärung ohne Mikrofon; mit Soundkarte auch verweigerter Mikrofonzugriff |
 | `sound` | Ton von echten Geräten, ohne Fenster (stockt die virtuelle Soundkarte selbst, gibt es je Weg einen zweiten Versuch) — nur in der CI: `scripts/sound-card.ps1` richtet eine virtuelle Soundkarte ein, ein zweiter Prozess (`--selftest ton`) spielt einen Dauerton und zu jeder vollen Sekunde der Systemuhr einen Schlag. „Alles außer Knips“, das Ausgabegerät (Weg unter Windows 10) und das Mikrofon: richtiger Ton, keine Aussetzer oder Sprünge, Ton endet mit dem Bild, Schläge zur richtigen Zeit im Video. Eigener Prozess, weil Windows sich ein Nein fürs Mikrofon bis zum Programmende merkt |
 | `monitors` | Zweiter Bildschirm mit eigener Skalierung und HDR — nur in der CI, `scripts/second-screen.ps1` richtet einen virtuellen ein: erst rechts (1080p, 150 %), dann links oberhalb mit negativen Koordinaten (1440p, 125 %), dann hochkant (1440 × 2560, um 90° gedreht). Karten, Editor, Einblendung, Menü, Pins und Einstellungen dort in richtiger Größe und scharf, auch nach dem Ziehen auf den anderen; Bereich, Fenster, ganzer Bildschirm, „Letzter Bereich“, Scroll-Screenshot und Videos zeigen Punkt für Punkt, was dort steht. Bei 175 % passen alle Fenster (`klein-*.png`). Mit HDR stimmen alle Farben, auch wenn es während einer Aufnahme aus- und angeht. Abgesteckt: Aufnahme endet und ist gespeichert, Karten und Pins kommen auf den anderen, „Letzter Bereich“ fragt neu; wieder angesteckt geht alles weiter |
+| `access` | Knips mit dem, was man in Windows unter „Barrierefreiheit“ einstellt (stellt es um und danach zurück). Text mit 150 % auf 1024 × 768, 1280 × 720 und 1080p: jedes Fenster im richtigen Maßstab, ganz auf dem Bildschirm, nichts abgeschnitten, Klicks auf Karten treffen, Pins bleiben so groß wie auf dem Bildschirm; ändert sich die Textgröße, folgen offene Fenster und Karten. Ein Kontrastdesign kommt in den Fenstern an, die durchsichtigen bleiben durchsichtig. Bilder `*-1024.png`, `*-1280.png`, `*-1920.png`, `kontrast-*.png` — nur für die CI |
 
 Mit einem `+` dahinter läuft ein Test im Ordner `Jürgen O'Groß & Söhne [1] #2 100%20 日本`: Umlaute, Leerzeichen und Zeichen, die in
 Adressen und Mustern etwas bedeuten. Der Benutzer auf den Rechnern von GitHub heißt schlicht `runneradmin`, auf echten steht so etwas im
@@ -375,8 +382,8 @@ Browser und die meisten Player nur die erste abspielen: mit Computerton Stereo (
 
 ## Bildschirme kommen und gehen
 
-Auflösung, Skalierung, Dock und Beamer ändern sich bei laufendem Knips. `session::watch_screens` meldet das
-(`WM_DISPLAYCHANGE`, `WM_DPICHANGED`, `WM_SETTINGCHANGE`; 400 ms Ruhe abwarten), `app::screens_changed` richtet alles neu aus:
+Auflösung, Skalierung, Dock und Beamer ändern sich bei laufendem Knips, manchmal auch die Textgröße. `session::watch_screens` meldet das
+(`WM_DISPLAYCHANGE`, `WM_DPICHANGED`, `WM_SETTINGCHANGE`, `UISettings`; 400 ms Ruhe abwarten), `app::screens_changed` richtet alles neu aus:
 
 - Karten kommen wieder an ihre Ecke, auch die einer Aufnahme, die wegen des Wechsels endete (`Cards::show` fragt nach dem
   Bildschirm von jetzt, nicht nach dem vom Beginn). Pins und die Scroll-Leiste, die außerhalb lägen, rücken auf den nächsten Bildschirm

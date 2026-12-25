@@ -22,6 +22,8 @@ mod pe;
 #[cfg(feature = "dev")]
 mod selftest;
 #[cfg(feature = "dev")]
+mod selftest_access;
+#[cfg(feature = "dev")]
 mod selftest_capture;
 #[cfg(feature = "dev")]
 mod selftest_crash;
@@ -186,6 +188,7 @@ fn run(args: Vec<String>) {
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
         RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => app::on_window_destroyed(&label),
         RunEvent::WindowEvent { label, event: WindowEvent::Focused(true), .. } if label == "settings" => app::settings_focused(),
+        RunEvent::WindowEvent { label, event: WindowEvent::ScaleFactorChanged { scale_factor, .. }, .. } => wm::scale_changed(&label, scale_factor),
         // „Beenden“, aber auch Abmelden und Herunterfahren (tao meldet `WM_ENDSESSION` so).
         RunEvent::Exit => quit::last_moment(),
         _ => {}

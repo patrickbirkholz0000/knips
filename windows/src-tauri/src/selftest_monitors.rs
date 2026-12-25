@@ -111,7 +111,8 @@ fn close_to(a: (f64, f64), b: (f64, f64)) -> bool {
     (a.0 - b.0).abs() <= 2.0 && (a.1 - b.1).abs() <= 2.0
 }
 
-fn ratio(window: &WebviewWindow) -> Result<f64> {
+/// Pixel je Punkt der Seite.
+pub(crate) fn ratio(window: &WebviewWindow) -> Result<f64> {
     Ok(probe(window, "String(devicePixelRatio)", Duration::from_secs(3))?.parse()?)
 }
 

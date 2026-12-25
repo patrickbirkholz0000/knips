@@ -37,6 +37,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::types::{Frozen, IRect, Monitor, WindowInfo};
+use crate::win::system::text_scale;
 use gfx::{Factories, Scene, Target};
 use layout::{Kind, RectF};
 
@@ -171,7 +172,7 @@ pub fn render_offscreen(
     let global = (m.rect.x + mouse.0, m.rect.y + mouse.1);
     let sel = selection.map(|r| RectF::new(r.x as f64, r.y as f64, r.width as f64, r.height as f64));
     let rects = window_rects(windows);
-    let scene = build_scene(m, (frozen.image.width() as i32, frozen.image.height() as i32), &rects, kind_of(purpose), window_mode, Some(global), sel);
+    let scene = build_scene(m, (frozen.image.width() as i32, frozen.image.height() as i32), &rects, kind_of(purpose), window_mode, Some(global), sel, text_scale());
     // Eigener Thread: COM sauber initialisieren/freigeben, ohne den Aufrufer zu berühren.
     std::thread::scope(|s| {
         s.spawn(|| -> Result<RgbaImage> {
@@ -233,6 +234,7 @@ fn build_scene(
     window_mode: bool,
     mouse: Option<(i32, i32)>,
     selection: Option<RectF>,
+    text: f64,
 ) -> Scene {
     let mouse_local = mouse.filter(|&(x, y)| monitor.rect.contains(x, y)).map(|(x, y)| (x - monitor.rect.x, y - monitor.rect.y));
     // Loch: Auswahl, sonst im Fenstermodus das Fenster unter dem Zeiger (auch von anderen Monitoren).
@@ -254,6 +256,7 @@ fn build_scene(
         hole,
         selection,
         work_bottom_pt: (monitor.work.bottom() - monitor.rect.y) as f64 / monitor.scale,
+        text,
     }
 }
 
@@ -294,6 +297,8 @@ struct Overlay {
     dragging: bool,
     /// Zeiger, global, px.
     mouse: (i32, i32),
+    /// Eingestellte Textgröße.
+    text: f64,
     /// Ab wann Klick und Eingabe wirken (Overlay per Link); `None` = sofort.
     armed_at: Option<Instant>,
     result: Option<Selection>,
@@ -318,7 +323,7 @@ impl Overlay {
 
     fn scene_for(&self, i: usize) -> Scene {
         let m = &self.mons[i];
-        build_scene(&m.frozen.monitor, m.size, &self.rects, kind_of(self.purpose), self.window_mode, Some(self.mouse), m.selection)
+        build_scene(&m.frozen.monitor, m.size, &self.rects, kind_of(self.purpose), self.window_mode, Some(self.mouse), m.selection, self.text)
     }
 
     /// Nur neu zeichnen lassen, wenn sich für den Monitor etwas geändert hat.
@@ -591,7 +596,7 @@ unsafe fn create_overlay(frozen: Vec<Frozen>, windows: Vec<WindowInfo>, purpose:
         let rects = window_rects(&windows);
         let mouse = cursor_pos();
         let hinst = instance();
-        let mut ov = Overlay { facs, mons: Vec::new(), windows, rects, purpose, window_mode, dragging: false, mouse, armed_at: None, result: None };
+        let mut ov = Overlay { facs, mons: Vec::new(), windows, rects, purpose, window_mode, dragging: false, mouse, text: text_scale(), armed_at: None, result: None };
 
         for f in frozen {
             let r = f.monitor.rect;

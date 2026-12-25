@@ -25,7 +25,7 @@ use tauri::{AppHandle, Manager};
 use crate::app::{knips, TEST_ALERTS};
 use crate::hud::TEST_SHOWN;
 use crate::selftest::{eventually, shoot};
-use crate::selftest_safety::{alerts, file, known, new_video, wait_js, Checks};
+use crate::selftest_safety::{alerted, alerts, file, known, new_video, wait_js, Checks};
 
 const BOTH: SoundSources = SoundSources { microphone: true, system: true };
 const MICROPHONE: SoundSources = SoundSources { microphone: true, system: false };
@@ -317,8 +317,7 @@ fn in_app(check: &mut Checks, app: &AppHandle, out: &Path, card: bool) -> Result
     check.ok("Video ohne Mikrofon gespeichert", saved, "");
     eventually(10, || !k.recording.is_busy());
     if !state.microphone {
-        eventually(5, || !TEST_ALERTS.lock().as_ref().is_some_and(Vec::is_empty));
-        let told = alerts();
+        let told = alerted();
         check.ok("Erklärung nach dem Speichern", told.len() == 1 && told[0].starts_with(&format!("Im Video fehlt Ton: {why}")), format!("{told:?}"));
     } else if card {
         check.ok("ohne Erlaubnis kein Mikrofon", false, "nimmt trotzdem auf");

@@ -550,6 +550,12 @@ pub(crate) fn alerts() -> Vec<String> {
     std::mem::take(TEST_ALERTS.lock().get_or_insert_with(Vec::new))
 }
 
+/// Dasselbe, wenn eine kommen muss: Nach einer Aufnahme erscheint sie erst, wenn das Video schon in der Liste steht.
+pub(crate) fn alerted() -> Vec<String> {
+    eventually(5, || TEST_ALERTS.lock().as_ref().is_some_and(|said| !said.is_empty()));
+    alerts()
+}
+
 /// Ausdruck im Fenster, bis er `want` liefert.
 pub(crate) fn wait_js(window: &WebviewWindow, expr: &str, want: &str, secs: u64) -> bool {
     eventually(secs, || probe(window, expr, Duration::from_millis(500)).is_ok_and(|v| v == want))
@@ -780,7 +786,7 @@ pub fn quit(app: &AppHandle, out: &Path) -> Result<()> {
     TEST_FREE_SPACE.store(100 * 1024 * 1024, Ordering::SeqCst);
     let ended = eventually(10, || !k.recording.is_busy() && new_video(&before).is_some());
     TEST_FREE_SPACE.store(0, Ordering::SeqCst);
-    let said = alerts();
+    let said = alerted();
     let video = new_video(&before);
     check.ok("währenddessen: endet von selbst, das Video ist gespeichert, mit Meldung", ended && video.is_some_and(|(_, d)| d > 0.8) && said.iter().any(|s| s.starts_with("Aufnahme vorzeitig beendet")), format!("{said:?}"));
 
@@ -811,7 +817,7 @@ fn save_fails(app: &AppHandle, check: &mut Checks) -> Result<()> {
     let before = left();
     crate::quit::request(app);
     let stays = eventually(15, || !k.quit.active());
-    let said = alerts();
+    let said = alerted();
     check.ok("Datei festgehalten: Meldung, Editor und Knips bleiben offen", stays && left() == before && is_open(app, &window) && said.iter().any(|s| s.starts_with("Nicht gespeichert")), format!("{said:?}"));
     drop(held);
     std::thread::sleep(Duration::from_millis(300));

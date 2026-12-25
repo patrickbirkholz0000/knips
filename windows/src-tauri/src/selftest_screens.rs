@@ -23,7 +23,7 @@ use crate::hud::TEST_SHOWN;
 use crate::recording::SAVING;
 use crate::selftest::{eventually, probe, shoot};
 use crate::selftest_capture::Sampler;
-use crate::selftest_safety::{alerts, file, is_open, known, new_video, recording_of, wait_js, Checks};
+use crate::selftest_safety::{alerted, alerts, file, is_open, known, new_video, recording_of, wait_js, Checks};
 use crate::{tray, wm};
 
 pub(crate) fn pause(ms: u64) {
@@ -481,7 +481,7 @@ fn recordings(check: &mut Checks, big: (i32, i32), small: (i32, i32)) -> Result<
     recording_of(IRect::new(big.0 - 500, 100, 400, 300))?;
     switch(small)?;
     let ended = eventually(10, || !k.recording.is_busy() && new_video(&before).is_some());
-    let said = alerts();
+    let said = alerted();
     let duration = new_video(&before).map(|(_, d)| d);
     check.ok("Bereich weg: endet von selbst, ist gespeichert, mit Grund", ended && duration.is_some_and(|d| d > 0.8) && said.iter().any(|s| s.contains("Auflösung")), format!("{duration:?} s, {said:?}"));
     // Ganzer Bildschirm: Das Video folgt ihm, die Größe bleibt.

@@ -21,7 +21,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use crate::app::{knips, TEST_ALERTS};
 use crate::paths;
 use crate::selftest::{eventually, probe, shoot};
-use crate::selftest_safety::{alerts, file, known, new_video, recording_on, wait_js, Checks};
+use crate::selftest_safety::{alerted, alerts, file, known, new_video, recording_on, wait_js, Checks};
 use crate::selftest_screens::{area, card, click_on, close, inside, opened, pause, shot, show_cards, shown};
 
 /// Wo die Farbbalken liegen (auf dem zweiten Bildschirm).
@@ -497,7 +497,7 @@ fn unplugged(app: &AppHandle, check: &mut Checks, name: &str, place: IRect, out:
     recording_on(&m, IRect::new(100, 100, 400, 300))?;
     testdisplay::unplug(name)?;
     let ended = eventually(15, || !k.recording.is_busy() && new_video(&before).is_some());
-    let said = alerts();
+    let said = alerted();
     let duration = new_video(&before).map(|(_, d)| d);
     check.ok("laufende Aufnahme endet, ist gespeichert, mit Grund", there && ended && duration.is_some_and(|d| d > 0.8) && !said.is_empty(), format!("{duration:?} s, {said:?}"));
     ensure!(eventually(8, || monitors::list().len() == 1), "Der Bildschirm ist noch da");

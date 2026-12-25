@@ -1,7 +1,7 @@
 //! Selbsttest `soak` (Feature `dev`, nur auf Rechnern ohne Nutzer): Knips läuft wochenlang im Hintergrund. Jede Aktion läuft
 //! hier oft hintereinander und darf danach weder Handles noch Zeichenobjekte, Threads oder Speicher zurücklassen. Gemessen
 //! wird in Ruhe: nach dem Aufwärmen, nach der Hälfte und am Ende. Zwischenspeicher füllen sich einmal, ein Leck wächst immer
-//! weiter — deshalb zählt die zweite Hälfte.
+//! weiter — deshalb zählt die zweite Hälfte, und wächst darin etwas, eine dritte.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -58,11 +58,11 @@ fn repeat(check: &mut Checks, name: &str, half: usize, mut act: impl FnMut() -> 
     let mut seen = vec![a, b, rest()];
     let mut leaks = grown(&seen[1], &seen[2], half);
     if !leaks.is_empty() {
-        // Viele Vorschaubilder auf einmal lassen den Vorrat an Threads (tokio) wachsen. Unbeschäftigte gehen nach zehn Sekunden
-        // von selbst, ein Leck bleibt.
-        pause(11_000);
+        // Ein Vorrat füllt sich manchmal erst jetzt, etwa an Threads, wenn viele Vorschaubilder auf einmal kommen. Ein Leck wächst
+        // danach genauso weiter.
+        go(half)?;
         seen.push(rest());
-        leaks = grown(&seen[1], &seen[3], half);
+        leaks = grown(&seen[2], &seen[3], half);
     }
     let row = |u: &Usage| {
         format!("{} Handles, {} GDI, {} USER, {} Threads, {:.0} MB, WebView2 {:.0} MB in {}", u.handles, u.gdi, u.user, u.threads, u.memory, u.web_memory, u.web_processes)
@@ -243,6 +243,7 @@ pub fn soak(app: &AppHandle) -> Result<()> {
     k.coordinator.capture_fullscreen(CaptureSource::User);
     opened(app, crate::cards::LABEL).context("kein Kartenfenster")?;
     idle(&mut check, "… auch wenn eine Karte wartet", 10);
+    println!("nach einer Weile Ruhe: {:?}", rest());
     clipboard::set_disabled(true);
     if let Some(window) = wm::get(app, crate::cards::LABEL) {
         let _ = window.hide();

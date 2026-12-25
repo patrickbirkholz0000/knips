@@ -41,8 +41,8 @@ use crate::settings::SettingsStore;
 use crate::store::Store;
 use crate::wm;
 
-const WINDOW_TESTS: [&str; 13] =
-    ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit", "cards", "screens", "audio"];
+const WINDOW_TESTS: [&str; 14] =
+    ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit", "cards", "screens", "audio", "monitors"];
 
 /// Kindprozess von `links`: Knips mit `knips://pin` als einzigem Argument gestartet. Nach dem Start (und
 /// einer Pause, in der eine verspätete zweite Meldung ankäme) muss genau ein Aufruf angekommen sein.
@@ -145,6 +145,8 @@ pub fn run(args: &[String]) -> Option<i32> {
         "firstshot-roh" => crate::selftest_capture::firstshot_raw(&out),
         // Spielt für `audio` das andere Programm, dessen Ton im Video landen soll.
         "ton" => crate::selftest_audio::play(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1000)),
+        // Ist für `monitors` das andere Programm, dessen Fenster Knips aufnimmt.
+        "flaeche" => crate::selftest_monitors::other_app(&args[2..]),
         other => {
             eprintln!("Unbekannter Test: {other}");
             return Some(2);
@@ -1803,6 +1805,7 @@ pub fn after_setup(app: &AppHandle) {
             "cards" => crate::selftest_screens::cards(&app, &out),
             "screens" => crate::selftest_screens::screens(&app, &out),
             "audio" => crate::selftest_audio::audio(&app, &out),
+            "monitors" => crate::selftest_monitors::monitors(&app, &out),
             "startlink" => start_link_result(),
             _ => Ok(()),
         };

@@ -76,8 +76,9 @@ pub fn show(app: &AppHandle, anchor: Option<(i32, i32)>) {
         x = m.work.x + gap;
         y = ay - h / 2;
     }
-    x = x.clamp(m.work.x + gap, m.work.right() - w - gap);
-    y = y.clamp(m.work.y + gap, (m.work.bottom() - h - gap).max(m.work.y));
+    // Erst rechts und unten, dann links und oben: Ist der Bildschirm zu klein, bleibt wenigstens der Kopf zu sehen.
+    x = x.min(m.work.right() - w - gap).max(m.work.x + gap);
+    y = y.min(m.work.bottom() - h - gap).max(m.work.y + gap);
     wm::place(&window, &m, (WIDTH, height()), (x, y));
     knips().emit("menu-opened", ());
     let _ = window.show();

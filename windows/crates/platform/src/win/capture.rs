@@ -28,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use parking_lot::Mutex;
 
 use super::d3d::{item_for_monitor, item_for_window, Dda, DdaGrab, Wgc};
+use super::hdr;
 use super::util::{from_wide, hwnd, init_com};
 use crate::types::{Frozen, IRect, Monitor, WindowInfo};
 
@@ -132,8 +133,7 @@ fn freeze_one(m: &Monitor) -> Result<RgbaImage> {
     };
     note(format!("{}: nehme Graphics Capture", m.name));
     let wgc = (|| -> Result<Option<RgbaImage>> {
-        let item = item_for_monitor(m.id)?;
-        let mut wgc = Wgc::start(&item)?;
+        let mut wgc = Wgc::start(&item_for_monitor(m.id)?, hdr::white(m))?;
         Ok(wgc.grab(None, 1500, true)?.map(|(img, _)| img))
     })();
     match (wgc, blank) {
@@ -318,13 +318,13 @@ pub fn windows() -> Vec<WindowInfo> {
 
 fn window_capture(handle: isize, expect: Option<IRect>) -> Result<RgbaImage> {
     init_com();
-    let item = item_for_window(handle)?;
-    let mut wgc = Wgc::start(&item)?;
+    let h = hwnd(handle);
+    let screen = super::monitors::of_window(h);
+    let mut wgc = Wgc::start(&item_for_window(handle)?, screen.as_ref().and_then(hdr::white))?;
     let (img, (cw, ch)) = wgc.grab(None, 1500, false)?.ok_or_else(|| anyhow!("Graphics Capture lieferte kein Bild"))?;
     drop(wgc);
     // Je nach Windows-Version enthält das Bild den unsichtbaren Resize-Rand (GetWindowRect) oder nur
     // den sichtbaren Rahmen. Im ersten Fall auf den sichtbaren Rahmen zuschneiden.
-    let h = hwnd(handle);
     let mut wr = RECT::default();
     // SAFETY: wr ist gültig; ein totes Fenster liefert einen Fehler.
     let have_wr = unsafe { GetWindowRect(h, &mut wr).is_ok() };
@@ -389,7 +389,7 @@ impl RegionCapturer {
             Ok(d) => Backend::Dda(d),
             Err(e) => {
                 log::debug!("Bereichsaufnahme: Desktop Duplication nicht möglich ({e:#}), nehme Graphics Capture");
-                Backend::Wgc(Wgc::start(&item_for_monitor(monitor.id)?)?)
+                Backend::Wgc(Wgc::start(&item_for_monitor(monitor.id)?, hdr::white(monitor))?)
             }
         };
         let mut me = Self { rect, backend, last: None };
@@ -399,7 +399,7 @@ impl RegionCapturer {
             me.fetch(DDA_IMAGE_WAIT.as_millis() as u64)?;
             if me.last.is_none() {
                 log::debug!("Bereichsaufnahme: kein Desktop-Bild der Desktop Duplication, nehme Graphics Capture");
-                me.backend = Backend::Wgc(Wgc::start(&item_for_monitor(monitor.id)?)?);
+                me.backend = Backend::Wgc(Wgc::start(&item_for_monitor(monitor.id)?, hdr::white(monitor))?);
             }
         }
         if me.last.is_none() {

@@ -242,17 +242,9 @@ pub fn maybe_ask(app: &AppHandle) {
 
 /// Fenster „Knips verbessern?“ (`#/consent`). Schließen ohne Wahl = nein, beim nächsten Start wieder.
 pub fn show_consent(app: &AppHandle) {
-    if let Some(w) = wm::get(app, CONSENT_LABEL) {
-        wm::present(&w);
-        return;
-    }
     let mut spec = wm::Spec::window(CONSENT_LABEL, "consent", "Knips", CONSENT_SIZE);
     spec.resizable = false;
-    match wm::ensure(app, &spec) {
-        Ok(w) => {
-            wm::center_on_cursor_monitor(&w, CONSENT_SIZE);
-            wm::present(&w);
-        }
-        Err(err) => log::error!("Frage zur Nutzungsstatistik nicht geöffnet: {err:#}"),
+    if let Err(err) = wm::open(app, spec) {
+        log::error!("Frage zur Nutzungsstatistik nicht geöffnet: {err:#}");
     }
 }

@@ -1,29 +1,39 @@
-//! Auflösung und Skalierung des Hauptbildschirms ändern: nur für Selbsttests auf Rechnern ohne Nutzer (CI). Signaturen
-//! wie `mock::testdisplay`.
+//! Bildschirme umstellen wie in den Einstellungen von Windows: nur für Selbsttests auf Rechnern ohne Nutzer (CI). `name` wie
+//! in `Monitor::name`. Signaturen wie `mock::testdisplay`.
 
 use std::mem::size_of;
 
 use anyhow::{bail, ensure, Context, Result};
-use windows::core::PCWSTR;
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Devices::Display::{
-    DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_HEADER,
-    DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, QDC_ONLY_ACTIVE_PATHS,
+    DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, SetDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE,
+    DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE_0, SDC_APPLY, SDC_TOPOLOGY_EXTEND,
 };
+use windows::Win32::Foundation::POINTL;
 use windows::Win32::Graphics::Gdi::{
-    ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_TYPE, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_DISPLAY_SETTINGS_MODE,
+    ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_NORESET, CDS_TYPE, CDS_UPDATEREGISTRY, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_PELSHEIGHT,
+    DM_PELSWIDTH, DM_POSITION, ENUM_DISPLAY_SETTINGS_MODE,
 };
+
+use knips_core::RgbaImage;
+
+use super::d3d::{item_for_monitor, Wgc};
+use super::hdr;
+use crate::types::{IRect, Monitor};
 
 fn mode() -> DEVMODEW {
     DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() }
 }
 
-/// Auflösungen, die der Hauptbildschirm beherrscht, nach Fläche.
-pub fn resolutions() -> Vec<(i32, i32)> {
+/// Auflösungen, die der Bildschirm beherrscht, nach Fläche.
+pub fn resolutions(name: &str) -> Vec<(i32, i32)> {
+    let name = HSTRING::from(name);
     let mut all = vec![];
     for n in 0..5000 {
         let mut m = mode();
         // SAFETY: `m` ist gültig und trägt seine Größe.
-        if !unsafe { EnumDisplaySettingsW(PCWSTR::null(), ENUM_DISPLAY_SETTINGS_MODE(n), &mut m) }.as_bool() {
+        if !unsafe { EnumDisplaySettingsW(&name, ENUM_DISPLAY_SETTINGS_MODE(n), &mut m) }.as_bool() {
             break;
         }
         all.push((m.dmPelsWidth as i32, m.dmPelsHeight as i32));
@@ -33,7 +43,7 @@ pub fn resolutions() -> Vec<(i32, i32)> {
     all
 }
 
-/// Auflösung ändern, ohne sie zu merken (`restore` stellt die gespeicherte wieder her).
+/// Auflösung des Hauptbildschirms ändern, ohne sie zu merken (`restore` stellt die gespeicherte wieder her).
 pub fn set_resolution((w, h): (i32, i32)) -> Result<()> {
     let m = DEVMODEW { dmPelsWidth: w as u32, dmPelsHeight: h as u32, dmFields: DM_PELSWIDTH | DM_PELSHEIGHT, ..mode() };
     // SAFETY: `m` ist gültig und überlebt den Aufruf.
@@ -48,6 +58,112 @@ pub fn restore() {
         ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None);
     }
 }
+
+// ---------------------------------------------------------------- Mehrere Bildschirme
+
+/// Arbeitsfläche auf alle angeschlossenen Bildschirme erweitern.
+pub fn extend() -> Result<()> {
+    // SAFETY: ohne eigene Konfiguration, Windows nimmt die gemerkte oder legt eine an.
+    let code = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+    ensure!(code == 0, "Arbeitsfläche erweitern: Fehler {code}");
+    Ok(())
+}
+
+/// Bildschirm an diese Stelle legen, in dieser Auflösung. Ein abgesteckter (`unplug`) ist damit wieder da.
+pub fn place(name: &str, rect: IRect) -> Result<()> {
+    let mut m = DEVMODEW {
+        dmPelsWidth: rect.width as u32,
+        dmPelsHeight: rect.height as u32,
+        dmFields: DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT,
+        ..mode()
+    };
+    m.Anonymous1.Anonymous2.dmPosition = POINTL { x: rect.x, y: rect.y };
+    apply(name, &m)
+}
+
+/// Bildschirm aus der Arbeitsfläche nehmen: Für Programme ist er dann weg wie ohne Kabel.
+pub fn unplug(name: &str) -> Result<()> {
+    // Breite und Höhe 0 heißt: abgemeldet.
+    apply(name, &DEVMODEW { dmFields: DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT, ..mode() })
+}
+
+fn apply(name: &str, m: &DEVMODEW) -> Result<()> {
+    let device = HSTRING::from(name);
+    // SAFETY: `m` und `device` sind gültig und überleben die Aufrufe.
+    let result = unsafe {
+        match ChangeDisplaySettingsExW(&device, Some(m), None, CDS_UPDATEREGISTRY | CDS_NORESET, None) {
+            DISP_CHANGE_SUCCESSFUL => ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None),
+            refused => refused,
+        }
+    };
+    ensure!(result == DISP_CHANGE_SUCCESSFUL, "Bildschirm {name} umstellen: {result:?}");
+    Ok(())
+}
+
+/// Helligkeit gewöhnlicher Inhalte bei eingeschaltetem HDR (1,0 = 80 cd/m²). `None`: HDR ist aus.
+pub fn hdr(name: &str) -> Option<f32> {
+    hdr::white(crate::monitors::list().iter().find(|m| m.name == name)?)
+}
+
+/// `DISPLAYCONFIG_DEVICE_INFO_SET_HDR_STATE`, ab Windows 11 24H2. Aufbau wie `DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE`.
+const SET_HDR_STATE: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCONFIG_DEVICE_INFO_TYPE(16);
+
+/// HDR ein- oder ausschalten.
+pub fn set_hdr(name: &str, on: bool) -> Result<()> {
+    let path = hdr::config_path(name).with_context(|| format!("Bildschirm {name} gibt es nicht"))?;
+    let set = |kind| {
+        let state = DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: kind,
+                size: size_of::<DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE>() as u32,
+                adapterId: path.targetInfo.adapterId,
+                id: path.targetInfo.id,
+            },
+            Anonymous: DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE_0 { value: on as u32 },
+        };
+        // SAFETY: Der Kopf steht am Anfang und nennt die ganze Größe.
+        unsafe { DisplayConfigSetDeviceInfo(&state.header) }
+    };
+    let codes = (set(SET_HDR_STATE), set(DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE));
+    ensure!(codes.0 == 0 || codes.1 == 0, "HDR auf {name}: Fehler {} und {}", codes.0, codes.1);
+    Ok(())
+}
+
+/// Nicht dokumentiert: So stellt die Einstellungen-App die „Helligkeit von SDR-Inhalten“ (−18).
+#[repr(C)]
+struct WriteWhite {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    level: u32,
+    last: u32,
+}
+
+/// Helligkeit gewöhnlicher Inhalte bei eingeschaltetem HDR in cd/m² (80 bis 480).
+pub fn set_white(name: &str, nits: f32) -> Result<()> {
+    let path = hdr::config_path(name).with_context(|| format!("Bildschirm {name} gibt es nicht"))?;
+    let write = WriteWhite {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(-18),
+            size: size_of::<WriteWhite>() as u32,
+            adapterId: path.targetInfo.adapterId,
+            id: path.targetInfo.id,
+        },
+        level: (nits / 80.0 * 1000.0).round() as u32,
+        last: 1,
+    };
+    // SAFETY: Der Kopf steht am Anfang und nennt die ganze Größe.
+    let code = unsafe { DisplayConfigSetDeviceInfo(&write.header) };
+    ensure!(code == 0, "Helligkeit auf {name}: Fehler {code}");
+    Ok(())
+}
+
+/// Standbild, wie es ohne Rücksicht auf HDR aussähe.
+pub fn still_in_8_bit(monitor: &Monitor) -> Result<RgbaImage> {
+    super::util::init_com();
+    let mut wgc = Wgc::start(&item_for_monitor(monitor.id)?, None)?;
+    Ok(wgc.grab(None, 1500, true)?.context("kein Bild")?.0)
+}
+
+// ---------------------------------------------------------------- Skalierung
 
 /// Stufen der Einstellungen-App. Windows zählt sie relativ zur empfohlenen.
 const STEPS: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
@@ -67,16 +183,8 @@ struct WriteScale {
     relative: i32,
 }
 
-fn header(kind: i32, size: usize) -> Result<DISPLAYCONFIG_DEVICE_INFO_HEADER> {
-    let (mut paths, mut modes) = (0u32, 0u32);
-    // SAFETY: Größen erst abfragen, dann passende Puffer übergeben.
-    let path = unsafe {
-        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes).ok()?;
-        let mut path_list = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
-        let mut mode_list = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
-        QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut paths, path_list.as_mut_ptr(), &mut modes, mode_list.as_mut_ptr(), None).ok()?;
-        path_list.into_iter().next().context("kein aktiver Bildschirm")?
-    };
+fn header(name: &str, kind: i32, size: usize) -> Result<DISPLAYCONFIG_DEVICE_INFO_HEADER> {
+    let path = hdr::config_path(name).with_context(|| format!("Bildschirm {name} gibt es nicht"))?;
     Ok(DISPLAYCONFIG_DEVICE_INFO_HEADER {
         r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(kind),
         size: size as u32,
@@ -85,27 +193,28 @@ fn header(kind: i32, size: usize) -> Result<DISPLAYCONFIG_DEVICE_INFO_HEADER> {
     })
 }
 
-fn read_scale() -> Result<ReadScale> {
-    let mut read = ReadScale { header: header(-3, size_of::<ReadScale>())?, lowest: 0, current: 0, highest: 0 };
+fn read_scale(name: &str) -> Result<ReadScale> {
+    let mut read = ReadScale { header: header(name, -3, size_of::<ReadScale>())?, lowest: 0, current: 0, highest: 0 };
     // SAFETY: Der Kopf steht am Anfang und nennt die ganze Größe.
     let code = unsafe { DisplayConfigGetDeviceInfo(&mut read.header) };
     ensure!(code == 0, "Skalierung nicht lesbar (Fehler {code})");
     Ok(read)
 }
 
-/// Skalierungen in Prozent, die der Hauptbildschirm bei dieser Auflösung zulässt.
-pub fn scales() -> Result<Vec<u32>> {
-    let read = read_scale()?;
-    let highest = (read.highest - read.lowest).clamp(0, STEPS.len() as i32 - 1) as usize;
-    Ok(STEPS[..=highest].to_vec())
+fn allowed(read: &ReadScale) -> &'static [u32] {
+    &STEPS[..=(read.highest - read.lowest).clamp(0, STEPS.len() as i32 - 1) as usize]
 }
 
-/// Skalierung ändern wie in den Einstellungen. Windows merkt sie sich, auch über das Programm hinaus.
-pub fn set_scale(percent: u32) -> Result<()> {
-    let read = read_scale()?;
-    let allowed = scales()?;
-    let Some(step) = allowed.iter().position(|p| *p == percent) else { bail!("{percent} % geht hier nicht, nur {allowed:?}") };
-    let write = WriteScale { header: header(-4, size_of::<WriteScale>())?, relative: step as i32 + read.lowest };
+/// Skalierungen in Prozent, die der Bildschirm bei seiner Auflösung zulässt.
+pub fn scales(name: &str) -> Result<Vec<u32>> {
+    Ok(allowed(&read_scale(name)?).to_vec())
+}
+
+/// Skalierung ändern. Windows merkt sie sich, auch über das Programm hinaus.
+pub fn set_scale(name: &str, percent: u32) -> Result<()> {
+    let read = read_scale(name)?;
+    let Some(step) = allowed(&read).iter().position(|p| *p == percent) else { bail!("{percent} % geht hier nicht, nur {:?}", allowed(&read)) };
+    let write = WriteScale { header: header(name, -4, size_of::<WriteScale>())?, relative: step as i32 + read.lowest };
     // SAFETY: Der Kopf steht am Anfang und nennt die ganze Größe.
     let code = unsafe { DisplayConfigSetDeviceInfo(&write.header) };
     ensure!(code == 0, "Skalierung {percent} %: Fehler {code}");

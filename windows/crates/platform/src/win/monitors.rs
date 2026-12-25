@@ -3,9 +3,9 @@
 use std::ffi::c_void;
 
 use windows::core::BOOL;
-use windows::Win32::Foundation::{LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, MONITORINFOF_PRIMARY};
@@ -71,6 +71,13 @@ pub fn current(before: &Monitor) -> Option<Monitor> {
 /// Monitor unter einem globalen Punkt (sonst der primäre).
 pub fn at_point(x: i32, y: i32) -> Monitor {
     list().into_iter().find(|m| m.rect.contains(x, y)).unwrap_or_else(primary)
+}
+
+/// Bildschirm, auf dem der größte Teil des Fensters liegt.
+pub(crate) fn of_window(h: HWND) -> Option<Monitor> {
+    // SAFETY: Ein totes Fenster ergibt den Hauptbildschirm.
+    let id = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+    list().into_iter().find(|m| m.id == id)
 }
 
 pub fn at_cursor() -> Monitor {

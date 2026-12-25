@@ -14,7 +14,7 @@ use knips_core::links::CaptureSource;
 use knips_core::model::CaptureItem;
 use knips_core::settings::HotkeyAction;
 use knips_core::{cards as grid, dpi, imageops, RgbaImage};
-use knips_platform::{capture, clipboard, media, monitors, overlay, sample, testdisplay, testinput};
+use knips_platform::{capture, clipboard, media, monitors, overlay, sample, testdisplay, testinput, Monitor};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::app::{knips, TEST_ALERTS};
@@ -23,36 +23,36 @@ use crate::selftest::{eventually, probe, shoot};
 use crate::selftest_safety::{alerts, file, is_open, known, new_video, recording_of, wait_js, Checks};
 use crate::wm;
 
-fn pause(ms: u64) {
+pub(crate) fn pause(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
 /// Texte der Einblendung seit dem letzten Aufruf.
-fn shown() -> Vec<String> {
+pub(crate) fn shown() -> Vec<String> {
     std::mem::take(&mut *TEST_SHOWN.lock())
 }
 
 /// Aufnahme in der Ablage, `n` macht sie unterscheidbar (Breite).
-fn shot(n: usize, scale: f64) -> Result<CaptureItem> {
+pub(crate) fn shot(n: usize, scale: f64) -> Result<CaptureItem> {
     let k = knips();
     let item = k.store.add_image(sample::sample_image(((640 + 2 * n) as f64 * scale) as u32, (400.0 * scale) as u32, 1.4 * scale), scale, None, None)?;
     k.store.settled(item.id).context("Aufnahme")
 }
 
 /// Fläche des Fensters auf dem Bildschirm.
-fn area(window: &WebviewWindow) -> Result<IRect> {
+pub(crate) fn area(window: &WebviewWindow) -> Result<IRect> {
     let (pos, size) = (window.outer_position()?, window.outer_size()?);
     Ok(IRect::new(pos.x, pos.y, size.width as i32, size.height as i32))
 }
 
-fn inside(window: &WebviewWindow, work: IRect) -> bool {
+pub(crate) fn inside(window: &WebviewWindow, work: IRect) -> bool {
     area(window).is_ok_and(|r| r.intersection(&work) == Some(r))
 }
 
 /// Klick mit der echten Maus auf die Stelle `at` (Anteile, 0…1) des Elements `selector`, sobald es ruhig steht (Karten
 /// rutschen nach). Vorher kurz daneben halten: Die durchsichtigen Teile des Kartenfensters lassen Klicks durch, bis die
 /// Maus auf einer Karte steht.
-fn click_on(window: &WebviewWindow, selector: &str, at: (f64, f64)) -> Result<()> {
+pub(crate) fn click_on(window: &WebviewWindow, selector: &str, at: (f64, f64)) -> Result<()> {
     let js = format!("(() => {{ const r = document.querySelector('{selector}').getBoundingClientRect(); return [r.x, r.y, r.width, r.height, devicePixelRatio].join(' ') }})()");
     let place = || Ok::<_, anyhow::Error>((probe(window, &js, Duration::from_secs(3))?, window.inner_position()?));
     let (mut text, mut origin) = place()?;
@@ -78,15 +78,15 @@ fn click_on(window: &WebviewWindow, selector: &str, at: (f64, f64)) -> Result<()
 }
 
 /// Karte einer Aufnahme bzw. ein Knopf darauf.
-fn card(item: &CaptureItem, part: &str) -> String {
+pub(crate) fn card(item: &CaptureItem, part: &str) -> String {
     format!("[data-card=\"{}\"] {part}", item.id).trim().to_string()
 }
 
-/// Karten zeigen und warten, bis alle eingeflogen sind.
-fn show_cards(app: &AppHandle, items: &[CaptureItem]) -> Result<WebviewWindow> {
+/// Karten auf einem Bildschirm zeigen und warten, bis alle eingeflogen sind.
+pub(crate) fn show_cards(app: &AppHandle, items: &[CaptureItem], on: &Monitor) -> Result<WebviewWindow> {
     let k = knips();
     for item in items {
-        k.cards.show(item.clone(), monitors::primary());
+        k.cards.show(item.clone(), on.clone());
     }
     let window = app.get_webview_window(crate::cards::LABEL).context("kein Kartenfenster")?;
     let n = items.len().to_string();
@@ -98,13 +98,13 @@ fn show_cards(app: &AppHandle, items: &[CaptureItem]) -> Result<WebviewWindow> {
 }
 
 /// Fenster, dessen Name so beginnt, sobald es da ist.
-fn opened(app: &AppHandle, prefix: &str) -> Option<WebviewWindow> {
+pub(crate) fn opened(app: &AppHandle, prefix: &str) -> Option<WebviewWindow> {
     let find = || app.webview_windows().into_iter().find(|(label, _)| label.starts_with(prefix)).map(|(_, w)| w);
     eventually(8, || find().is_some());
     find()
 }
 
-fn close(app: &AppHandle, window: &WebviewWindow) {
+pub(crate) fn close(app: &AppHandle, window: &WebviewWindow) {
     let _ = window.destroy();
     eventually(5, || !is_open(app, window));
 }
@@ -123,7 +123,7 @@ pub fn cards(app: &AppHandle, out: &Path) -> Result<()> {
     let m = monitors::primary();
     let (rows, columns) = grid::grid(m.work_points().0, m.work_points().1);
     let items = (0..rows + 2).map(|n| shot(n, m.scale)).collect::<Result<Vec<_>>>()?;
-    let window = show_cards(app, &items)?;
+    let window = show_cards(app, &items, &m)?;
     println!("{} Karten, {rows} je Spalte, bis zu {columns} Spalten:", items.len());
     check.ok("liegen ganz im Arbeitsbereich", inside(&window, m.work), format!("{:?} in {:?}", area(&window)?, m.work));
 
@@ -216,7 +216,7 @@ struct Restore;
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let _ = testdisplay::set_scale(100);
+        let _ = testdisplay::set_scale(&monitors::primary().name, 100);
         testdisplay::restore();
     }
 }
@@ -238,9 +238,9 @@ pub fn screens(app: &AppHandle, out: &Path) -> Result<()> {
         s.show_quick_access = true;
         s.quick_access_auto_hide = false;
     });
-    let all = testdisplay::resolutions();
     let start = monitors::primary();
-    println!("Bildschirm {}×{}, möglich: {all:?}, Skalierung {:?}", start.rect.width, start.rect.height, testdisplay::scales());
+    let all = testdisplay::resolutions(&start.name);
+    println!("Bildschirm {}×{}, möglich: {all:?}, Skalierung {:?}", start.rect.width, start.rect.height, testdisplay::scales(&start.name));
     let small = *all.iter().find(|(w, h)| *w >= 1024 && *h >= 700).context("keine kleine Auflösung")?;
     let big = *all.iter().rev().find(|(w, h)| *w <= 1920 && *h <= 1200 && *w >= small.0 + 200 && *h >= small.1 + 100).context("keine große Auflösung")?;
     let _restore = Restore;
@@ -251,7 +251,7 @@ pub fn screens(app: &AppHandle, out: &Path) -> Result<()> {
     let work = monitors::primary().work;
     let (rows, columns) = grid::grid(small.0 as f64, (small.1 - (big.1 - work.height)) as f64);
     let items = (0..rows * columns + 2).map(|n| shot(n, 1.0)).collect::<Result<Vec<_>>>()?;
-    let window = show_cards(app, &items)?;
+    let window = show_cards(app, &items, &monitors::primary())?;
     check.ok("Karten im großen Bild", inside(&window, work) && k.cards.state().cards.len() == items.len(), format!("{:?} in {work:?}", area(&window)?));
     let pin = {
         k.pins.pin(std::sync::Arc::new(sample::sample_image(400, 260, 1.0)), 1.0)?;
@@ -427,15 +427,16 @@ fn difference(a: &RgbaImage, b: &RgbaImage) -> f64 {
 /// Skalierung wie auf den meisten Laptops: 150 % (und was sonst geht), umgestellt, während Knips läuft.
 fn scaled(app: &AppHandle, check: &mut Checks, out: &Path) -> Result<()> {
     let k = knips();
-    let scales = testdisplay::scales()?;
+    let name = monitors::primary().name;
+    let scales = testdisplay::scales(&name)?;
     k.settings.update(|s| s.show_quick_access = true);
     for percent in [150, 125].into_iter().filter(|p| scales.contains(p)) {
         println!("Skalierung {percent} %:");
         let scale = percent as f64 / 100.0;
         // Zwei Karten stehen schon, wenn umgestellt wird.
         let items = [shot(1, scale)?, shot(2, scale)?];
-        let window = show_cards(app, &items)?;
-        testdisplay::set_scale(percent)?;
+        let window = show_cards(app, &items, &monitors::primary())?;
+        testdisplay::set_scale(&name, percent)?;
         if !eventually(5, || monitors::primary().scale == scale) {
             check.ok("Umstellen", false, format!("bleibt bei {}", monitors::primary().scale));
             continue;
@@ -493,7 +494,7 @@ fn scaled(app: &AppHandle, check: &mut Checks, out: &Path) -> Result<()> {
         shoot(app, menu.label(), out, &format!("menu-{percent}.png"))?;
         crate::menu::close(app);
     }
-    testdisplay::set_scale(100)?;
+    testdisplay::set_scale(&name, 100)?;
     eventually(5, || monitors::primary().scale == 1.0);
     Ok(())
 }

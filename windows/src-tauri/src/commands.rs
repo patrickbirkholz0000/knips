@@ -299,20 +299,13 @@ pub fn open_item(app: &AppHandle, id: Id, tool: Option<String>) {
                 return;
             }
             k.editors.set_initial_tool(id, tool);
-            let m = knips_platform::monitors::at_cursor();
             let points = item.output_scale.unwrap_or(item.scale).max(0.01);
             // Bild + Rand der Arbeitsfläche (2 × 32) + deren Abstand zum Fenster (2 × 12); Leiste oben 60, Zoomzeile 50.
             let (w, h) = (item.pixel_width as f64 / points + 64.0 + 24.0, item.pixel_height as f64 / points + 64.0 + 110.0);
-            let size = wm::clamp_to_work(&m, (w, h), (1140.0, 560.0));
-            let (ww, wh) = m.work_points();
-            let mut spec = wm::Spec::window(&label, &format!("editor/{id}"), &item.title(), size);
-            spec.min_size = Some((1140f64.min(ww * 0.9), 520f64.min(wh * 0.9)));
-            match wm::ensure(app, &spec) {
-                Ok(w) => {
-                    wm::center_on_cursor_monitor(&w, size);
-                    wm::present(&w);
-                    count("editor_open");
-                }
+            let mut spec = wm::Spec::window(&label, &format!("editor/{id}"), &item.title(), (w.max(1140.0), h.max(560.0)));
+            spec.min_size = Some((1140.0, 520.0));
+            match wm::open(app, spec) {
+                Ok(_) => count("editor_open"),
                 Err(e) => k.alert("Editor konnte nicht geöffnet werden", &format!("{e:#}")),
             }
         }
@@ -329,17 +322,12 @@ pub fn open_item(app: &AppHandle, id: Id, tool: Option<String>) {
                     return;
                 }
             };
-            let m = knips_platform::monitors::at_cursor();
             let scale = item.scale.max(1.0);
-            let size = wm::clamp_to_work(&m, (info.width as f64 / scale + 80.0, info.height as f64 / scale + 260.0), (900.0, 600.0));
+            let size = ((info.width as f64 / scale + 80.0).max(900.0), (info.height as f64 / scale + 260.0).max(600.0));
             let mut spec = wm::Spec::window(&label, &format!("video/{id}"), &item.title(), size);
             spec.min_size = Some((900.0, 600.0));
-            match wm::ensure(app, &spec) {
-                Ok(w) => {
-                    wm::center_on_cursor_monitor(&w, size);
-                    wm::present(&w);
-                    count("video_editor_open");
-                }
+            match wm::open(app, spec) {
+                Ok(_) => count("video_editor_open"),
                 Err(e) => k.alert("Video konnte nicht geöffnet werden", &format!("{e:#}")),
             }
         }
@@ -424,9 +412,8 @@ pub fn show_settings(app: &AppHandle, pane: Option<String>) {
     let mut spec = wm::Spec::window("settings", &route, "Knips – Einstellungen", (900.0, 640.0));
     spec.min_size = Some((900.0, 520.0));
     spec.max_size = Some((900.0, 1400.0));
-    match wm::ensure(app, &spec) {
-        Ok(w) => wm::present(&w),
-        Err(e) => log::error!("Einstellungen nicht geöffnet: {e:#}"),
+    if let Err(e) = wm::open(app, spec) {
+        log::error!("Einstellungen nicht geöffnet: {e:#}");
     }
 }
 
@@ -439,15 +426,10 @@ pub fn open_history(app: AppHandle) {
 
 pub fn show_history(app: &AppHandle) {
     count("history_open");
-    if let Some(w) = wm::get(app, "history") {
-        wm::present(&w);
-        return;
-    }
     let mut spec = wm::Spec::window("history", "history", "Knips – Verlauf", (980.0, 680.0));
     spec.min_size = Some((640.0, 420.0));
-    match wm::ensure(app, &spec) {
-        Ok(w) => wm::present(&w),
-        Err(e) => log::error!("Verlauf nicht geöffnet: {e:#}"),
+    if let Err(e) = wm::open(app, spec) {
+        log::error!("Verlauf nicht geöffnet: {e:#}");
     }
 }
 

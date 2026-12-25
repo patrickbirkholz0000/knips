@@ -106,8 +106,6 @@ pub fn ensure(app: &AppHandle, spec: &Spec) -> Result<WebviewWindow> {
             .focusable(spec.focusable)
             .maximizable(false)
             .minimizable(false);
-    } else {
-        b = b.center();
     }
     let window = b.build()?;
     apply_capture_policy(&window);
@@ -273,12 +271,33 @@ pub fn pull_in(window: &WebviewWindow) {
     }
 }
 
-/// Mittig auf dem Monitor mit der Maus.
+/// Mittig auf dem Monitor mit der Maus, die Titelleiste immer erreichbar.
 pub fn center_on_cursor_monitor(window: &WebviewWindow, logical: (f64, f64)) {
     let m = monitors::at_cursor();
-    let w = (logical.0 * m.scale) as i32;
-    let h = (logical.1 * m.scale) as i32;
-    place(window, &m, logical, (m.work.x + (m.work.width - w) / 2, m.work.y + (m.work.height - h) / 2));
+    let origin = |w: i32, h: i32| (m.work.x + (m.work.width - w) / 2, m.work.y + ((m.work.height - h) / 2).max(0));
+    place(window, &m, logical, origin((logical.0 * m.scale) as i32, (logical.1 * m.scale) as i32));
+    // Mit Titelleiste und Rahmen ist das Fenster größer als sein Inhalt.
+    if let Ok(outer) = window.outer_size() {
+        let (x, y) = origin(outer.width as i32, outer.height as i32);
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+/// Normales Fenster öffnen, mittig auf dem Bildschirm mit der Maus. Gibt es das Fenster schon, kommt es nach vorn. Auf kleinen und
+/// stark skalierten Bildschirmen (1080p mit 175 %: 569 Punkte Höhe) wird es kleiner als gewünscht: höchstens 90 % des Platzes.
+pub fn open(app: &AppHandle, mut spec: Spec) -> Result<WebviewWindow> {
+    if let Some(w) = get(app, &spec.label) {
+        present(&w);
+        return Ok(w);
+    }
+    let (ww, wh) = monitors::at_cursor().work_points();
+    let fit = |(w, h): (f64, f64)| (w.min(ww * 0.9), h.min(wh * 0.9));
+    spec.size = fit(spec.size);
+    spec.min_size = spec.min_size.map(fit);
+    let window = ensure(app, &spec)?;
+    center_on_cursor_monitor(&window, spec.size);
+    present(&window);
+    Ok(window)
 }
 
 /// Normales Fenster zeigen und nach vorn holen.
@@ -289,12 +308,6 @@ pub fn present(window: &WebviewWindow) {
     if let Some(h) = hwnd(window) {
         knips_platform::shell::activate(h);
     }
-}
-
-/// Größe in logischen Pixeln auf den Arbeitsbereich begrenzen (90 %).
-pub fn clamp_to_work(monitor: &Monitor, size: (f64, f64), min: (f64, f64)) -> (f64, f64) {
-    let (ww, wh) = monitor.work_points();
-    (size.0.max(min.0).min(ww * 0.9), size.1.max(min.1).min(wh * 0.9))
 }
 
 /// Globales physisches Rechteck eines monitor-lokalen Bereichs.

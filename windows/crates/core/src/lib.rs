@@ -7,6 +7,7 @@ pub mod dpi;
 pub mod format;
 pub mod geometry;
 pub mod gifenc;
+pub mod hdr;
 pub mod imageops;
 pub mod lenient;
 pub mod links;

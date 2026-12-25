@@ -15,10 +15,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, PostMessageW, PostQuitMessage,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, PostMessageW, PostQuitMessage, WINDOW_EX_STYLE,
     RegisterClassExW, SetCursorPos, SetWindowPos, HWND_TOPMOST, MA_NOACTIVATE, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::types::IRect;
@@ -89,7 +89,7 @@ pub const PATTERN_COLORS: [[u8; 3]; 8] = [
     [128, 128, 128],
 ];
 
-/// Schwebende Testfläche mit Farbbalken (nur GDI — kein Direct3D im Prozess). Schließt beim Drop.
+/// Testfläche mit Farbbalken (nur GDI — kein Direct3D im Prozess). Schließt beim Drop.
 pub struct Pattern {
     hwnd: isize,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -144,8 +144,18 @@ unsafe extern "system" fn pattern_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
     }
 }
 
-/// Testfläche über `rect` (global, physische Pixel) zeigen, ohne den Fokus zu nehmen.
+/// Testfläche über `rect` (global, physische Pixel) zeigen, ohne den Fokus zu nehmen. Sie schwebt über allem und ist kein
+/// Fenster, das man auswählen könnte.
 pub fn show_pattern(rect: IRect) -> Result<Pattern> {
+    pattern(rect, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+}
+
+/// Dieselbe Fläche als Fenster einer App: Der Fenstermodus bietet es an, solange es einem anderen Prozess gehört.
+pub fn show_pattern_window(rect: IRect) -> Result<Pattern> {
+    pattern(rect, WS_EX_TOPMOST | WS_EX_APPWINDOW)
+}
+
+fn pattern(rect: IRect, style: WINDOW_EX_STYLE) -> Result<Pattern> {
     static CLASS: Once = Once::new();
     let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<isize, String>>();
     let thread = std::thread::Builder::new().name("knips-testflaeche".into()).spawn(move || {
@@ -164,7 +174,7 @@ pub fn show_pattern(rect: IRect) -> Result<Pattern> {
                 RegisterClassExW(&wc);
             });
             let hwnd = match CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                style,
                 w!("KnipsTestflaeche"),
                 w!("Knips Testfläche"),
                 WS_POPUP,

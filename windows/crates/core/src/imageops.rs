@@ -279,8 +279,8 @@ pub fn crop(img: &RgbaImage, rect: IRect) -> Option<RgbaImage> {
     RgbaImage::from_raw(w as u32, h as u32, out)
 }
 
-/// BGRA-Zeilen (z. B. aus Direct3D, `stride` Bytes pro Zeile) → RGBA. Alpha wird auf 255 gesetzt,
-/// wenn `opaque`.
+/// BGRA-Zeilen (z. B. aus Direct3D, `stride` Bytes pro Zeile) → RGBA. `opaque`: überall deckend. Sonst ist die Farbe mit der
+/// Deckung malgenommen, wie Graphics Capture durchscheinende Fenster liefert, und wird zurückgerechnet.
 pub fn from_bgra(width: u32, height: u32, stride: usize, bgra: &[u8], opaque: bool) -> RgbaImage {
     let (w, h) = (width as usize, height as usize);
     let mut out = vec![0u8; w * h * 4];
@@ -288,10 +288,11 @@ pub fn from_bgra(width: u32, height: u32, stride: usize, bgra: &[u8], opaque: bo
         let Some(row) = bgra.get(y * stride..y * stride + w * 4) else { break };
         let dst = &mut out[y * w * 4..(y + 1) * w * 4];
         for (d, s) in dst.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = if opaque { 255 } else { s[3] };
+            d.copy_from_slice(&[s[2], s[1], s[0], if opaque { 255 } else { s[3] }]);
+            if (1..255).contains(&d[3]) {
+                let a = d[3] as u32;
+                d[..3].iter_mut().for_each(|v| *v = ((*v as u32 * 255 + a / 2) / a).min(255) as u8);
+            }
         }
     }
     RgbaImage::from_raw(width, height, out).expect("Größe stimmt")
@@ -592,6 +593,8 @@ mod tests {
         let out = from_bgra(7, 5, 32, &transparent, true);
         assert!(out.pixels().all(|p| p[3] == 255));
         assert_eq!(out.get_pixel(6, 4)[0], img.get_pixel(6, 4)[0]);
+        // Durchscheinend: Farbe und Deckung getrennt wie in einer PNG-Datei.
+        assert_eq!(from_bgra(2, 1, 8, &[25, 50, 100, 128, 0, 0, 0, 0], false).into_raw(), [199, 100, 50, 128, 0, 0, 0, 0]);
     }
 
     #[test]

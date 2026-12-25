@@ -2,6 +2,7 @@
 
 mod util;
 mod d3d;
+mod hdr;
 pub mod monitors;
 pub mod capture;
 pub mod overlay;

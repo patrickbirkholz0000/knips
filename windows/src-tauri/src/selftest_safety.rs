@@ -19,7 +19,7 @@ use knips_core::imageops;
 use knips_core::links::CaptureSource;
 use knips_core::model::{Annotation, AnnotationKind, CaptureItem, CaptureKind, Id, ImageDocument, ImageFormat, RedactStyle, VideoDocument, VideoRedaction};
 use knips_core::RgbaImage;
-use knips_platform::{media, monitors, sample, session, testinput};
+use knips_platform::{media, monitors, sample, session, testinput, Monitor};
 use parking_lot::Mutex;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
@@ -526,16 +526,21 @@ fn running_recording() -> Result<()> {
 }
 
 pub(crate) fn recording_of(rect: IRect) -> Result<()> {
+    recording_on(&monitors::primary(), rect)
+}
+
+/// Aufnahme eines Bereichs (monitor-lokal) beginnen, 1,5 s lang mit bewegter Maus.
+pub(crate) fn recording_on(monitor: &Monitor, rect: IRect) -> Result<()> {
     let k = knips();
     k.settings.update(|s| {
         s.recording_countdown = false;
         s.recording_microphone = false;
     });
-    k.recording.begin(monitors::primary(), rect, CaptureSource::Link);
+    k.recording.begin(monitor.clone(), rect, CaptureSource::Link);
     if !eventually(15, || k.recording.is_recording()) {
         bail!("Aufnahme startet nicht: {:?}", alerts());
     }
-    let area = monitors::primary().rect;
+    let area = monitor.rect;
     for i in 0..60 {
         testinput::move_to(area.x + 80 + i * 5, area.y + 100 + i * 2);
         std::thread::sleep(Duration::from_millis(25));

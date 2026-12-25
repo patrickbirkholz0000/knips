@@ -17,17 +17,17 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
+use knips_core::hdr::ToSdr;
 use parking_lot::Mutex;
 use windows::core::{IInspectable, Interface};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
-use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HINSTANCE, HMODULE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -41,6 +41,7 @@ use super::pure::{self, FrameGate, Gate, HoldSequencer, Overload};
 use super::util::*;
 use super::writer::{AudioSpec, Mp4Writer, VideoSpec};
 use super::RecordOptions;
+use crate::imp::hdr;
 use crate::types::{IRect, SoundProblem, SoundSources};
 
 const NO_FRAMES: &str = "Es wurde kein einziges Bild aufgenommen.";
@@ -198,7 +199,11 @@ struct Session {
     capture: GraphicsCaptureSession,
     pool_size: SizeInt32,
     tokens: (i64, i64),
-    staging: Option<(ID3D11Texture2D, u32, u32)>,
+    staging: Option<(ID3D11Texture2D, u32, u32, DXGI_FORMAT)>,
+    /// Bildschirm mit HDR: Umrechnung in gewöhnliche Farben und ihr Ergebnis.
+    hdr: hdr::Watch,
+    sdr: Option<ToSdr>,
+    ordinary: Vec<u8>,
     /// Aufgenommener Teil des Bildschirms.
     rect: IRect,
     /// Der ganze Bildschirm: Ändert sich seine Auflösung, folgt ihm das Video.
@@ -316,7 +321,8 @@ impl Session {
         };
 
         // Aufnahme starten.
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, 4, size).ctx("Bildpuffer")?;
+        let hdr = hdr::Watch::new(&opts.monitor);
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d, hdr::pixel_format(hdr.white()), 4, size).ctx("Bildpuffer")?;
         let tx_frames = tx.clone();
         let t1 = pool
             .FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |p, _| {
@@ -355,6 +361,9 @@ impl Session {
             pool_size: size,
             tokens: (t1, t2),
             staging: None,
+            hdr,
+            sdr: None,
+            ordinary: Vec::new(),
             whole: pure::covers_screen(rect, (size.Width, size.Height), opts.monitor.scale),
             rect,
             dw,
@@ -489,7 +498,8 @@ impl Session {
         if content.Width != self.pool_size.Width || content.Height != self.pool_size.Height {
             // Auflösung des Bildschirms hat sich geändert: Puffer neu anlegen, dieses Bild auslassen.
             log::info!("Bildschirmgröße {}×{} → {}×{}", self.pool_size.Width, self.pool_size.Height, content.Width, content.Height);
-            self.pool.Recreate(&self.d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, 4, content).ctx("Puffer neu anlegen")?;
+            self.hdr.changed();
+            self.pool.Recreate(&self.d3d, hdr::pixel_format(self.hdr.white()), 4, content).ctx("Puffer neu anlegen")?;
             self.pool_size = content;
             // Ein zurückgestelltes Bild hat noch die alte Größe.
             if let Some((old, _)) = self.pending.take() {
@@ -503,6 +513,11 @@ impl Session {
                 self.fail("Die Auflösung des Bildschirms hat sich geändert, der aufgenommene Bereich passt nicht mehr darauf.".into());
             }
             return Ok(None);
+        }
+        let linear = self.hdr.white().is_some();
+        if self.hdr.changed() && self.hdr.white().is_some() != linear {
+            // HDR ging an oder aus. Bilder im alten Format kommen noch an, `render` richtet sich nach dem Bild.
+            self.pool.Recreate(&self.d3d, hdr::pixel_format(self.hdr.white()), 4, self.pool_size).ctx("Puffer neu anlegen")?;
         }
         let ts = frame.SystemRelativeTime().ctx("Bildzeit")?.Duration;
         let first = match self.first_ts {
@@ -573,14 +588,16 @@ impl Session {
             bail!("Der aufgenommene Bereich liegt nicht mehr auf dem Bildschirm.");
         }
         let (rw, rh) = (region.width as u32, region.height as u32);
+        let linear = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+        let format = if linear { desc.Format } else { DXGI_FORMAT_B8G8R8A8_UNORM };
 
-        if self.staging.as_ref().map(|(_, w, h)| (*w, *h)) != Some((rw, rh)) {
+        if self.staging.as_ref().map(|(_, w, h, f)| (*w, *h, *f)) != Some((rw, rh, format)) {
             let d = D3D11_TEXTURE2D_DESC {
                 Width: rw,
                 Height: rh,
                 MipLevels: 1,
                 ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Format: format,
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 Usage: D3D11_USAGE_STAGING,
                 BindFlags: 0,
@@ -590,7 +607,11 @@ impl Session {
             let mut t: Option<ID3D11Texture2D> = None;
             // SAFETY: Beschreibung und Ausgabezeiger sind gültig.
             unsafe { self.device.CreateTexture2D(&d, None, Some(&mut t)) }.ctx("Staging-Textur")?;
-            self.staging = Some((t.ok_or_else(|| anyhow!("Staging-Textur fehlt"))?, rw, rh));
+            self.staging = Some((t.ok_or_else(|| anyhow!("Staging-Textur fehlt"))?, rw, rh, format));
+        }
+        let white = self.hdr.white().unwrap_or(1.0);
+        if linear && self.sdr.as_ref().is_none_or(|sdr| sdr.white() != white) {
+            self.sdr = Some(ToSdr::new(white));
         }
         let staging = &self.staging.as_ref().ok_or_else(|| anyhow!("Staging-Textur fehlt"))?.0;
         let bx = D3D11_BOX {
@@ -607,10 +628,15 @@ impl Session {
         unsafe {
             self.ctx.CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, 0, Some(&bx));
             self.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ctx("Bild auslesen")?;
-            let pitch = mapped.RowPitch as usize;
-            let ok = !mapped.pData.is_null() && pitch >= rw as usize * 4;
+            let mut pitch = mapped.RowPitch as usize;
+            let ok = !mapped.pData.is_null() && pitch >= rw as usize * if linear { 8 } else { 4 };
             if ok {
-                let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * rh as usize);
+                let mut src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * rh as usize);
+                if let Some(sdr) = self.sdr.as_ref().filter(|_| linear) {
+                    self.ordinary.resize(rw as usize * rh as usize * 4, 0);
+                    sdr.convert(rw as usize, pitch, src, true, true, &mut self.ordinary);
+                    (src, pitch) = (&self.ordinary, rw as usize * 4);
+                }
                 let whole = (0, 0, rw as usize, rh as usize);
                 let (x, y, w, h) = self.place;
                 if (w, h) == (self.dw, self.dh) {

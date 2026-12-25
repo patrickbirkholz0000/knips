@@ -878,7 +878,7 @@ pub mod testinput {
         [128, 128, 128],
     ];
 
-    /// Schwebende Testfläche mit Farbbalken. Schließt beim Drop.
+    /// Testfläche mit Farbbalken. Schließt beim Drop.
     pub struct Pattern {
         _private: (),
     }
@@ -889,32 +889,70 @@ pub mod testinput {
         }
     }
 
-    /// Testfläche über `rect` (global, physische Pixel) zeigen, ohne den Fokus zu nehmen.
+    /// Testfläche über `rect` (global, physische Pixel) zeigen, ohne den Fokus zu nehmen. Sie schwebt über allem und ist
+    /// kein Fenster, das man auswählen könnte.
     pub fn show_pattern(rect: crate::types::IRect) -> anyhow::Result<Pattern> {
+        let _ = rect;
+        Ok(Pattern { _private: () })
+    }
+    /// Dieselbe Fläche als Fenster einer App: Der Fenstermodus bietet es an, solange es einem anderen Prozess gehört.
+    pub fn show_pattern_window(rect: crate::types::IRect) -> anyhow::Result<Pattern> {
         let _ = rect;
         Ok(Pattern { _private: () })
     }
 }
 
 pub mod testdisplay {
-    //! Auflösung und Skalierung des Hauptbildschirms ändern (nur Selbsttests unter Windows).
+    //! Bildschirme umstellen (nur Selbsttests unter Windows). `name` wie in `Monitor::name`.
 
     use anyhow::{bail, Result};
 
-    /// Auflösungen, die der Hauptbildschirm beherrscht, nach Fläche.
-    pub fn resolutions() -> Vec<(i32, i32)> {
+    /// Auflösungen, die der Bildschirm beherrscht, nach Fläche.
+    pub fn resolutions(name: &str) -> Vec<(i32, i32)> {
+        let _ = name;
         vec![]
     }
+    /// Auflösung des Hauptbildschirms ändern, ohne sie zu merken (`restore` stellt die gespeicherte wieder her).
     pub fn set_resolution((w, h): (i32, i32)) -> Result<()> {
         bail!("Auflösung {w}×{h} gibt es nur unter Windows")
     }
     pub fn restore() {}
-    /// Skalierungen in Prozent, die der Hauptbildschirm bei dieser Auflösung zulässt.
-    pub fn scales() -> Result<Vec<u32>> {
+    /// Arbeitsfläche auf alle angeschlossenen Bildschirme erweitern.
+    pub fn extend() -> Result<()> {
+        Ok(())
+    }
+    /// Bildschirm an diese Stelle legen, in dieser Auflösung. Ein abgesteckter (`unplug`) ist damit wieder da.
+    pub fn place(name: &str, rect: crate::types::IRect) -> Result<()> {
+        bail!("Bildschirm {name} an {rect:?} gibt es nur unter Windows")
+    }
+    /// Bildschirm aus der Arbeitsfläche nehmen: Für Programme ist er dann weg wie ohne Kabel.
+    pub fn unplug(name: &str) -> Result<()> {
+        bail!("Bildschirm {name} abstecken geht nur unter Windows")
+    }
+    /// Helligkeit gewöhnlicher Inhalte bei eingeschaltetem HDR (1,0 = 80 cd/m²). `None`: HDR ist aus.
+    pub fn hdr(name: &str) -> Option<f32> {
+        let _ = name;
+        None
+    }
+    /// HDR ein- oder ausschalten.
+    pub fn set_hdr(name: &str, on: bool) -> Result<()> {
+        bail!("HDR {on} auf {name} gibt es nur unter Windows")
+    }
+    /// Helligkeit gewöhnlicher Inhalte bei eingeschaltetem HDR in cd/m² (80 bis 480).
+    pub fn set_white(name: &str, nits: f32) -> Result<()> {
+        bail!("{nits} cd/m² auf {name} gibt es nur unter Windows")
+    }
+    /// Standbild, wie es ohne Rücksicht auf HDR aussähe.
+    pub fn still_in_8_bit(monitor: &crate::types::Monitor) -> Result<knips_core::RgbaImage> {
+        bail!("Standbild von {} gibt es nur unter Windows", monitor.name)
+    }
+    /// Skalierungen in Prozent, die der Bildschirm bei seiner Auflösung zulässt.
+    pub fn scales(name: &str) -> Result<Vec<u32>> {
+        let _ = name;
         Ok(vec![])
     }
-    pub fn set_scale(percent: u32) -> Result<()> {
-        bail!("Skalierung {percent} % gibt es nur unter Windows")
+    pub fn set_scale(name: &str, percent: u32) -> Result<()> {
+        bail!("Skalierung {percent} % auf {name} gibt es nur unter Windows")
     }
 }
 

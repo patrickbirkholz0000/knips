@@ -5,11 +5,11 @@ use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
+use knips_core::hdr::ToSdr;
 use knips_core::RgbaImage;
 use windows::core::{factory, Interface};
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
-use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutput5,
     IDXGIOutputDuplication, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
@@ -28,6 +28,7 @@ use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
+use super::hdr;
 use crate::types::{IRect, Monitor};
 
 /// Neues Direct3D-Gerät (BGRA-fähig), optional auf einem bestimmten Adapter.
@@ -54,21 +55,24 @@ pub fn create_device(adapter: Option<&IDXGIAdapter>) -> Result<(ID3D11Device, ID
     }
 }
 
-/// Liest Ausschnitte von GPU-Texturen über eine wiederverwendete Staging-Textur auf die CPU.
+/// Liest Ausschnitte von GPU-Texturen über eine wiederverwendete Staging-Textur auf die CPU. Bilder von Bildschirmen mit HDR
+/// kommen als lineares Licht und werden in gewöhnliche Farben umgerechnet.
 pub struct Reader {
     dev: ID3D11Device,
     ctx: ID3D11DeviceContext,
-    staging: Option<(ID3D11Texture2D, u32, u32)>,
+    staging: Option<(ID3D11Texture2D, u32, u32, DXGI_FORMAT)>,
+    sdr: Option<ToSdr>,
 }
 
 impl Reader {
-    pub fn new(dev: ID3D11Device, ctx: ID3D11DeviceContext) -> Self {
-        Self { dev, ctx, staging: None }
+    /// `white`: siehe `hdr::white`.
+    pub fn new(dev: ID3D11Device, ctx: ID3D11DeviceContext, white: Option<f32>) -> Self {
+        Self { dev, ctx, staging: None, sdr: white.map(ToSdr::new) }
     }
 
-    fn staging(&mut self, w: u32, h: u32) -> Result<ID3D11Texture2D> {
-        if let Some((t, sw, sh)) = &self.staging {
-            if *sw == w && *sh == h {
+    fn staging(&mut self, w: u32, h: u32, format: DXGI_FORMAT) -> Result<ID3D11Texture2D> {
+        if let Some((t, sw, sh, sf)) = &self.staging {
+            if (*sw, *sh, *sf) == (w, h, format) {
                 return Ok(t.clone());
             }
         }
@@ -77,7 +81,7 @@ impl Reader {
             Height: h,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Usage: D3D11_USAGE_STAGING,
             BindFlags: 0,
@@ -88,7 +92,7 @@ impl Reader {
         // SAFETY: desc/Ausgabe sind lokal und gültig.
         unsafe { self.dev.CreateTexture2D(&desc, None, Some(&mut tex))? };
         let tex = tex.ok_or_else(|| anyhow!("Staging-Textur fehlt"))?;
-        self.staging = Some((tex.clone(), w, h));
+        self.staging = Some((tex.clone(), w, h, format));
         Ok(tex)
     }
 
@@ -103,17 +107,22 @@ impl Reader {
             None => full,
         };
         let (w, h) = (r.width as u32, r.height as u32);
-        let staging = self.staging(w, h)?;
+        let linear = sd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+        let staging = self.staging(w, h, if linear { sd.Format } else { DXGI_FORMAT_B8G8R8A8_UNORM })?;
         let b = D3D11_BOX { left: r.x as u32, top: r.y as u32, front: 0, right: r.right() as u32, bottom: r.bottom() as u32, back: 1 };
         // SAFETY: Staging und Quelle sind gleichformatige 2D-Texturen; Map/Unmap sind gepaart, die
-        // Pixel werden vor Unmap kopiert (from_bgra erzeugt ein eigenes Bild).
+        // Pixel werden vor Unmap kopiert (`from_bgra` und `ToSdr::image` erzeugen ein eigenes Bild).
         unsafe {
             self.ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, src, 0, Some(&b));
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             self.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
             let stride = m.RowPitch as usize;
             let bytes = std::slice::from_raw_parts(m.pData as *const u8, stride * h as usize);
-            let img = knips_core::imageops::from_bgra(w, h, stride, bytes, opaque);
+            let img = if linear {
+                self.sdr.get_or_insert_with(|| ToSdr::new(1.0)).image(w, h, stride, bytes, opaque)
+            } else {
+                knips_core::imageops::from_bgra(w, h, stride, bytes, opaque)
+            };
             self.ctx.Unmap(&staging, 0);
             Ok(img)
         }
@@ -173,6 +182,7 @@ pub enum DdaGrab {
 
 /// Eine Desktop-Duplication-Sitzung für einen Monitor.
 pub struct Dda {
+    monitor: Monitor,
     output: IDXGIOutput,
     dup: IDXGIOutputDuplication,
     dev: ID3D11Device,
@@ -182,12 +192,13 @@ pub struct Dda {
 // SAFETY: Eine Sitzung wird immer nur von einem Thread gleichzeitig benutzt (Aufrufer hält `&mut`).
 unsafe impl Send for Dda {}
 
-fn duplicate(output: &IDXGIOutput, dev: &ID3D11Device) -> Result<IDXGIOutputDuplication> {
+/// `linear`: auf Bildschirmen mit HDR die ungekürzten Werte holen. In 8 Bit schneidet Windows alles Helle ab.
+fn duplicate(output: &IDXGIOutput, dev: &ID3D11Device, linear: bool) -> Result<IDXGIOutputDuplication> {
+    let formats: &[DXGI_FORMAT] = if linear { &[DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM] } else { &[DXGI_FORMAT_B8G8R8A8_UNORM] };
     // SAFETY: COM-Aufrufe mit gültigen Objekten.
     unsafe {
-        // Bevorzugt DuplicateOutput1 mit BGRA: HDR-Desktops werden dann in SDR gewandelt.
         if let Ok(o5) = output.cast::<IDXGIOutput5>() {
-            if let Ok(d) = o5.DuplicateOutput1(dev, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM]) {
+            if let Ok(d) = o5.DuplicateOutput1(dev, 0, formats) {
                 return Ok(d);
             }
         }
@@ -200,7 +211,8 @@ impl Dda {
     pub fn open(monitor: &Monitor) -> Result<Dda> {
         let (adapter, output) = find_output(monitor)?;
         let (dev, ctx) = create_device(Some(&adapter))?;
-        let dup = duplicate(&output, &dev)?;
+        let white = hdr::white_of(&output);
+        let dup = duplicate(&output, &dev, white.is_some())?;
         // SAFETY: desc ist gültig.
         let desc = unsafe { dup.GetDesc() };
         // 0 = unbestimmt, 1 = Identität. Gedrehte Anzeigen liefern ein gedrehtes Bild — die
@@ -212,10 +224,11 @@ impl Dda {
             bail!("Duplication-Größe weicht vom Monitor ab");
         }
         Ok(Dda {
+            monitor: monitor.clone(),
             output,
             dup,
             dev: dev.clone(),
-            reader: Reader::new(dev, ctx),
+            reader: Reader::new(dev, ctx, white),
         })
     }
 
@@ -246,8 +259,10 @@ impl Dda {
             }
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => Ok(DdaGrab::Timeout),
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
-                // Auflösungswechsel, UAC, Sperrbildschirm: neu aufsetzen, nächster Versuch liefert wieder.
-                self.dup = duplicate(&self.output, &self.dev)?;
+                // Auflösungswechsel, HDR umgeschaltet, UAC, Sperrbildschirm: neu aufsetzen, nächster Versuch liefert wieder.
+                let white = hdr::white(&self.monitor);
+                self.dup = duplicate(&self.output, &self.dev, white.is_some())?;
+                self.reader.sdr = white.map(ToSdr::new);
                 Ok(DdaGrab::Timeout)
             }
             Err(e) => Err(e.into()),
@@ -289,7 +304,8 @@ pub struct Wgc {
 unsafe impl Send for Wgc {}
 
 impl Wgc {
-    pub fn start(item: &GraphicsCaptureItem) -> Result<Wgc> {
+    /// `white`: siehe `hdr::white`, für den Bildschirm, auf dem das Aufzunehmende liegt.
+    pub fn start(item: &GraphicsCaptureItem, white: Option<f32>) -> Result<Wgc> {
         if !GraphicsCaptureSession::IsSupported()? {
             bail!("Windows Graphics Capture wird nicht unterstützt");
         }
@@ -300,7 +316,7 @@ impl Wgc {
         let size: SizeInt32 = item.Size()?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &d3d,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            hdr::pixel_format(white),
             2,
             SizeInt32 { Width: size.Width.max(1), Height: size.Height.max(1) },
         )?;
@@ -309,7 +325,7 @@ impl Wgc {
         let _ = session.SetIsCursorCaptureEnabled(false);
         let _ = session.SetIsBorderRequired(false);
         session.StartCapture()?;
-        Ok(Wgc { pool, session, reader: Reader::new(dev, ctx) })
+        Ok(Wgc { pool, session, reader: Reader::new(dev, ctx, white) })
     }
 
     /// Neuestes Bild (ältere werden verworfen), wartet bis `timeout_ms`. Liefert Bild und Inhaltsgröße.

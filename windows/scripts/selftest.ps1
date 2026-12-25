@@ -3,7 +3,7 @@
 param(
   [string]$Exe = "target/release/knips.exe",
   [string]$Out = "shots",
-  [string[]]$Tests = @("detect", "output", "selection", "firstshot", "capture", "record", "track", "video", "perf", "hotkeys", "hotkeyrecord", "clipboard", "import", "overlay", "telemetry", "render", "ui", "links", "nomedia", "oldwin", "sharing", "storage", "safety", "quit", "cards", "update", "screens", "audio")
+  [string[]]$Tests = @("detect", "output", "selection", "firstshot", "capture", "record", "track", "video", "perf", "hotkeys", "hotkeyrecord", "clipboard", "import", "overlay", "telemetry", "render", "ui", "links", "nomedia", "oldwin", "sharing", "storage", "safety", "quit", "cards", "update", "screens", "audio", "monitors")
 )
 # Auswahl als eine Zeichenkette („selection firstshot ui“ oder mit Kommas), z. B. aus der CI.
 if ($Tests.Count -eq 1 -and $Tests[0] -match "[\s,]") { $Tests = $Tests[0] -split "[\s,]+" | Where-Object { $_ } }
@@ -30,6 +30,14 @@ foreach ($test in $Tests) {
       Start-Sleep 3
     } catch {
       Write-Host "::warning::Keine virtuelle Soundkarte, echte Tongeräte bleiben ungeprüft: $_"
+    }
+  }
+  # monitors braucht einen zweiten Bildschirm. Ohne ihn hat der Test nichts zu prüfen.
+  if ($test -eq "monitors" -and $env:GITHUB_ACTIONS) {
+    try {
+      & (Join-Path $PSScriptRoot "second-screen.ps1")
+    } catch {
+      Write-Host "::warning::Kein zweiter Bildschirm, mehrere Bildschirme und HDR bleiben ungeprüft: $_"
     }
   }
   $sw = [Diagnostics.Stopwatch]::StartNew()

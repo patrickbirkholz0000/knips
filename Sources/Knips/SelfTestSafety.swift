@@ -231,6 +231,16 @@ extension SelfTest {
         await model.waitUntilIdle()
         check(model.job == nil && model.progress == nil, "„Abbrechen“ bei der Auto-Zensur")
 
+        // Kopieren wartet auf die Auto-Zensur. Scheitert sie, geht das Video nicht ohne die gesuchten Stellen hinaus.
+        changes = board.changeCount
+        TextRecognizer.debugFails = true
+        model.autoRedact()
+        window.debugCopy()
+        _ = await until(10) { model.job == nil }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        TextRecognizer.debugFails = false
+        check(board.changeCount == changes && model.dirty && model.job == nil, "Auto-Zensur gescheitert: nichts gespeichert, nichts kopiert")
+
         // Schließen während „Folgen“ o. ä.: „Speichern“ wartet, statt nichts zu tun.
         VideoEditorWindowController.debugAnswer = .alertFirstButtonReturn
         defer { VideoEditorWindowController.debugAnswer = nil }

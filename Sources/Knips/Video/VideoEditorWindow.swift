@@ -92,18 +92,22 @@ import SwiftUI
         saving = Task {
             let ok = await saveWhenIdle(note: "wird danach gespeichert")
             saving = nil
-            if ok && closesAfterSave { closeNow() }
+            // Während des Speicherns weiter bearbeitet? Dann fragt das Schließen nach.
+            if ok && closesAfterSave { model.dirty ? window?.performClose(nil) : closeNow() }
             closesAfterSave = false
         }
     }
 
     private var closesAfterSave = false
 
+    /// Scheitert der laufende Vorgang oder wird er abgebrochen, passiert nichts weiter: Sonst ginge das Video ohne die
+    /// gerade gesuchten Zensuren hinaus.
     private func saveWhenIdle(note: String) async -> Bool {
         if model.job != nil {
             model.busyNote = note
-            await model.waitUntilIdle()
+            let ok = await model.waitUntilIdle()
             model.busyNote = nil
+            guard ok else { return false }
         }
         // Ohne Änderung steht das Video schon richtig da: nicht noch einmal minutenlang schreiben.
         if !model.dirty, FileManager.default.fileExists(atPath: model.item.fileURL.path) { return true }

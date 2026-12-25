@@ -49,7 +49,9 @@ import Combine
     private var toastWork: DispatchWorkItem?
     /// Auto-Zensur, „Folgen“, GIF oder Speichern — immer nur eines, abbrechbar über `cancelWork`.
     private var work: Task<Void, Never>?
-    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    private var idleWaiters: [CheckedContinuation<Bool, Never>] = []
+    /// Der laufende Vorgang ist gescheitert oder wurde abgebrochen.
+    private var jobFailed = false
 
     init(item: CaptureItem, asset: AVURLAsset, duration: Double, videoSize: CGSize, document: VideoDocument) {
         self.item = item
@@ -90,6 +92,7 @@ import Combine
 
     private func begin(_ job: Job) {
         self.job = job
+        jobFailed = false
         progress = 0
     }
 
@@ -97,16 +100,20 @@ import Combine
         job = nil
         progress = nil
         work = nil
-        idleWaiters.forEach { $0.resume() }
+        let ok = !jobFailed
+        idleWaiters.forEach { $0.resume(returning: ok) }
         idleWaiters.removeAll()
     }
 
     /// Der Fortschritt kommt aus dem Hintergrund und kann nach dem Ende noch eintreffen — dann zählt er nicht mehr.
     private func report(_ p: Double) { if job != nil { progress = p } }
 
-    /// Wartet, bis Auto-Zensur, „Folgen“, GIF oder Speichern fertig oder abgebrochen ist.
-    func waitUntilIdle() async {
-        while job != nil { await withCheckedContinuation { idleWaiters.append($0) } }
+    /// Wartet, bis Auto-Zensur, „Folgen“, GIF oder Speichern fertig ist. `false`: gescheitert oder abgebrochen.
+    @discardableResult
+    func waitUntilIdle() async -> Bool {
+        var ok = true
+        while job != nil { ok = await withCheckedContinuation { idleWaiters.append($0) } }
+        return ok
     }
 
     /// „Abbrechen“ neben dem Fortschritt. Es bleibt, wie es vorher war.
@@ -264,6 +271,7 @@ import Combine
 
     /// Abgebrochen heißt nur: nichts geändert. Alles andere sagt Knips, statt still nichts zu tun.
     private func failed(_ error: Error, _ title: String) {
+        jobFailed = true
         if error is CancellationError || Task.isCancelled { showToast("Abgebrochen", symbol: "xmark.circle.fill") } else { Alerts.error(title, error) }
     }
 

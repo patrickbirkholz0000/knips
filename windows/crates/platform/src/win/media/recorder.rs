@@ -50,6 +50,9 @@ const CLICK_TICKS: i64 = (pure::CLICK_SECS * pure::TICKS as f64) as i64;
 pub(super) const NOT_SET: i64 = i64::MIN;
 /// Scheitert ein Hardware-Encoder so früh, beginnt der Schreiber noch einmal ohne ihn.
 const RETRY_FRAMES: u32 = 12;
+/// Auch ein Bild, das stillsteht, kommt so oft noch einmal ins Video. Sonst wüchse die Datei nicht weiter, und nach einem Absturz
+/// fehlte alles seit der letzten Bewegung.
+const BEAT: i64 = 2 * pure::TICKS;
 
 /// Nur Selbsttests: Beim so vielten Bild scheitert der Hardware-Encoder (0 = nie).
 #[cfg(feature = "dev")]
@@ -296,7 +299,7 @@ impl Session {
         let fps = opts.fps.clamp(1, 120);
         let (w, h) = (dw as u32, dh as u32);
         // HEVC nur, wenn sich das Ergebnis auch lesen lässt (Encoder und Decoder, `media::hevc_available`).
-        let spec = VideoSpec { w, h, fps, hevc: opts.hevc && super::hevc_available(), bitrate: 0, hardware: true };
+        let spec = VideoSpec { w, h, fps, hevc: opts.hevc && super::hevc_available(), bitrate: 0, hardware: true, pieces: true };
         let spec = VideoSpec { bitrate: pure::bitrate(w, h, fps, spec.hevc), ..spec };
         let _ = std::fs::remove_file(&opts.path);
         let mut created = Mp4Writer::create_with_fallback(&opts.path, &spec, audio_spec)?;
@@ -438,11 +441,11 @@ impl Session {
         let due = match &self.pending {
             Some((_, due)) => *due,
             None => {
-                let animating = self.opts.show_clicks && self.have_clean && (self.ring_dirty || self.click_active(self.first_ts? + now));
-                if !animating {
+                if !self.have_clean {
                     return None;
                 }
-                last + self.gate.interval()
+                let animating = self.opts.show_clicks && (self.ring_dirty || self.click_active(self.first_ts? + now));
+                last + if animating { self.gate.interval() } else { BEAT }
             }
         };
         Some(Duration::from_nanos((due - now).max(0) as u64 * 100))
@@ -563,7 +566,7 @@ impl Session {
                 Err(e) => self.fail(format!("Video konnte nicht geschrieben werden: {e:#}")),
             }
         } else if let Some(now) = self.now_rel() {
-            // Klick-Animation auf stehendem Bild: letztes Bild mit Ring (oder ohne, wenn vorbei) neu ausgeben.
+            // Klick-Animation auf stehendem Bild oder nur ein Lebenszeichen (`BEAT`): letztes Bild noch einmal, mit Ring oder ohne.
             if self.overloaded(now) {
                 std::thread::sleep(Duration::from_millis(5));
                 return;
@@ -838,17 +841,20 @@ impl Session {
         };
         match res {
             Ok(()) => Ok(pure::ticks_to_secs(self.written_until)),
-            // Manchmal ist die Datei trotzdem lesbar — dann zählt sie.
-            Err(m) => match super::probe(&self.opts.path) {
-                Ok(info) if info.duration > 0.5 => {
-                    log::warn!("{m} — bis {:.1} s lesbar", info.duration);
-                    Ok(info.duration)
+            // Was bis dahin auf der Platte steht, ist trotzdem lesbar.
+            Err(m) => {
+                let _ = super::settle(&self.opts.path);
+                match super::probe(&self.opts.path) {
+                    Ok(info) if info.duration > 0.5 => {
+                        log::warn!("{m} — bis {:.1} s lesbar", info.duration);
+                        Ok(info.duration)
+                    }
+                    _ => {
+                        let _ = std::fs::remove_file(&self.opts.path);
+                        Err(self.failed.clone().unwrap_or(m))
+                    }
                 }
-                _ => {
-                    let _ = std::fs::remove_file(&self.opts.path);
-                    Err(self.failed.clone().unwrap_or(m))
-                }
-            },
+            }
         }
     }
 

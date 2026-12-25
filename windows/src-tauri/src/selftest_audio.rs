@@ -36,15 +36,15 @@ const OWN: u32 = 500;
 const BEAT: f64 = 2500.0;
 
 /// Tonspur, ausgerichtet: Wert 0 gehört zum ersten Bild. Mono steht in beiden Kanälen.
-struct Track {
-    rate: u32,
+pub(crate) struct Track {
+    pub(crate) rate: u32,
     channels: u32,
     left: Vec<f32>,
     right: Vec<f32>,
 }
 
 impl Track {
-    fn read(path: &Path) -> Result<Option<Track>> {
+    pub(crate) fn read(path: &Path) -> Result<Option<Track>> {
         let Some(s) = media::read_sound(path)? else { return Ok(None) };
         let ch = s.channels as usize;
         let side = |c: usize| -> Vec<f32> {
@@ -54,12 +54,12 @@ impl Track {
         Ok(Some(Track { rate: s.rate, channels: s.channels, left: side(0), right: side(1) }))
     }
 
-    fn seconds(&self) -> f64 {
+    pub(crate) fn seconds(&self) -> f64 {
         self.left.len() as f64 / self.rate as f64
     }
 
     /// Um wie viele Werte der Gleitton des Mikrofons später kommt als im Original. `cut`: so viel fehlt vorn (Sekunden).
-    fn late(&self, cut: f64) -> i64 {
+    pub(crate) fn late(&self, cut: f64) -> i64 {
         let from = ((1.0 - cut) * self.rate as f64).round() as i64;
         let want: Vec<f32> = (0..self.rate / 2).map(|i| test_sound::tone_at(true, 1.0 + i as f64 / self.rate as f64)).collect();
         let score = |lag: i64| -> f64 {

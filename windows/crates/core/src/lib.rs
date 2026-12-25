@@ -12,6 +12,7 @@ pub mod imageops;
 pub mod lenient;
 pub mod links;
 pub mod model;
+pub mod mp4;
 pub mod ocrtiles;
 pub mod redact;
 pub mod sensitive;

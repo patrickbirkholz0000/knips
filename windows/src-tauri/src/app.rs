@@ -408,8 +408,13 @@ fn start_housekeeping() {
 fn housekeeping() -> (usize, usize) {
     let k = knips();
     let open = open_item_ids();
-    // Was nur in Knips liegt, weil der Ablageordner nicht ging: noch einmal versuchen.
+    // Was nur in Knips liegt, weil der Ablageordner nicht ging, und Aufnahmen, die sich nicht retten ließen: noch einmal versuchen.
+    // Erst auflisten, dann nachsehen: So ist nie eine Aufnahme dabei, die gerade beginnt.
     k.store.place_kept();
+    let interrupted = crate::recording::interrupted();
+    if !k.recording.is_busy() {
+        crate::recording::rescue_interrupted(interrupted);
+    }
     let expired = k.store.expire(&open);
     let pins = k.pins.paths();
     let open_prefixes: Vec<String> = open.iter().map(|id| format!("{id}-")).collect();
@@ -417,7 +422,7 @@ fn housekeeping() -> (usize, usize) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         pins.iter().any(|p| p == path)
             || open_prefixes.iter().any(|p| name.starts_with(p.as_str()))
-            || (k.recording.is_busy() && crate::recording::is_recording_file(path))
+            || crate::recording::is_recording_file(path)
     };
     let removed = paths::clean_temp(Some(std::time::Duration::from_secs(24 * 3600)), &keep);
     if expired + removed > 0 {

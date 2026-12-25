@@ -128,7 +128,7 @@ fn export_mp4_inner(
     }
 
     let hevc = info.hevc && hevc_encoder_available();
-    let spec = VideoSpec { w: ew, h: eh, fps, hevc, bitrate: pure::export_bitrate(ew, eh, fps, hevc), hardware: true };
+    let spec = VideoSpec { w: ew, h: eh, fps, hevc, bitrate: pure::export_bitrate(ew, eh, fps, hevc), hardware: true, pieces: false };
     let created = Mp4Writer::create_with_fallback(dst, &spec, audio_spec)?;
     if audio.is_some() && !created.audio {
         audio = None;
@@ -326,7 +326,7 @@ fn write_timed(
     }
     let (w, h) = (pure::even(width), pure::even(height));
     let hevc = hevc && hevc_encoder_available();
-    let spec = VideoSpec { w, h, fps, hevc, bitrate: pure::bitrate(w, h, fps, hevc), hardware: true };
+    let spec = VideoSpec { w, h, fps, hevc, bitrate: pure::bitrate(w, h, fps, hevc), hardware: true, pieces: false };
     let r = (|| -> Result<()> {
         let writer = Mp4Writer::create_with_fallback(path, &spec, None)?.writer;
         let mut nv12 = Vec::new();

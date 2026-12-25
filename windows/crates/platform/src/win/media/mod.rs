@@ -67,6 +67,12 @@ pub fn thumbnail(path: &Path, max_pixel: u32) -> Result<RgbaImage> {
     reader::thumbnail(path, max_pixel)
 }
 
+/// Eine Aufnahme, die nie fertig wurde (Absturz, Stromausfall), zu einem gewöhnlichen Video machen, soweit sie auf der Platte
+/// steht. Nach einem Fehler ist die Datei, wie sie war.
+pub fn settle(path: &Path) -> Result<()> {
+    writer::settle(path)
+}
+
 pub struct RecordOptions {
     pub monitor: Monitor,
     /// Aufgenommener Bereich, monitor-lokal, physische Pixel.

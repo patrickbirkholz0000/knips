@@ -1,16 +1,17 @@
 //! MP4-Schreiber (IMFSinkWriter): H.264 (High) oder HEVC, optional AAC-Tonspur.
 //! Eingang ist NV12 im Arbeitsspeicher, Zeiten in 100 ns; Ton als PCM (16 Bit), gezählt in Werten je Kanal.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
+use knips_core::mp4;
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::*;
 
-use super::pure;
 use super::util::*;
+use super::{pure, reader};
 
 #[derive(Clone, Debug)]
 pub struct VideoSpec {
@@ -21,6 +22,9 @@ pub struct VideoSpec {
     pub bitrate: u32,
     /// Hardware-Encoder zulassen (`MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS`).
     pub hardware: bool,
+    /// Für Aufnahmen: in Stücken schreiben. Nach einem Absturz ist dann alles bis zum letzten Stück lesbar, ein gewöhnliches Video
+    /// hätte noch kein Verzeichnis. `finalize` macht eines daraus.
+    pub pieces: bool,
 }
 
 /// Die Tonspur, wie sie hineinkommt.
@@ -43,7 +47,8 @@ pub struct Mp4Writer {
     sw: IMFSinkWriter,
     video: u32,
     audio: Option<AudioTrack>,
-    done: bool,
+    /// Steht die Datei in Stücken?
+    pieces: Option<PathBuf>,
 }
 
 /// So viel Ton hebt `keep_audio` höchstens auf (Sekunden).
@@ -63,7 +68,7 @@ pub struct Created {
 impl Mp4Writer {
     /// Legt den Schreiber an. Reihenfolge der Ausweichstufen: gewünschter Codec mit Hardware →
     /// gleicher Codec ohne Hardware → H.264 mit Hardware → H.264 ohne Hardware. Schlägt nur die
-    /// Tonspur fehl, wird ohne Ton geschrieben (`audio == false`).
+    /// Tonspur fehl, wird ohne Ton geschrieben (`audio == false`). Gehen Stücke nicht, wird es gleich ein gewöhnliches Video.
     pub fn create_with_fallback(path: &Path, spec: &VideoSpec, audio_in: Option<AudioSpec>) -> Result<Created> {
         let mut tries: Vec<(bool, bool)> = Vec::new();
         for hevc in [spec.hevc, false] {
@@ -83,13 +88,19 @@ impl Mp4Writer {
             s.hevc = hevc;
             s.hardware = hw;
             for with_audio in [audio_in.is_some(), false] {
-                match Self::create(path, &s, if with_audio { audio_in } else { None }) {
-                    Ok(writer) => {
-                        return Ok(Created { writer, hevc, audio: with_audio, hardware: hw });
+                for pieces in [spec.pieces, false] {
+                    s.pieces = pieces;
+                    match Self::create(path, &s, if with_audio { audio_in } else { None }) {
+                        Ok(writer) => {
+                            return Ok(Created { writer, hevc, audio: with_audio, hardware: hw });
+                        }
+                        Err(e) => {
+                            log::warn!("MP4-Schreiber (hevc={hevc}, hardware={hw}, ton={with_audio}, stücke={pieces}): {e:#}");
+                            last = e;
+                        }
                     }
-                    Err(e) => {
-                        log::warn!("MP4-Schreiber (hevc={hevc}, hardware={hw}, ton={with_audio}): {e:#}");
-                        last = e;
+                    if !spec.pieces {
+                        break;
                     }
                 }
                 if audio_in.is_none() {
@@ -109,7 +120,8 @@ impl Mp4Writer {
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, spec.hardware as u32).ctx("Hardware-Schalter")?;
             // Nicht ausbremsen: Bild und Ton kommen von verschiedenen Threads.
             attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1).ctx("Throttling")?;
-            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4).ctx("Container")?;
+            let container = if spec.pieces { &MFTranscodeContainerType_FMPEG4 } else { &MFTranscodeContainerType_MPEG4 };
+            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, container).ctx("Container")?;
             let sw = MFCreateSinkWriterFromURL(windows::core::PCWSTR(url.as_ptr()), None, &attrs).ctx("MP4 anlegen")?;
 
             // Ausgangstyp (kodiert).
@@ -149,7 +161,7 @@ impl Mp4Writer {
                 None => None,
             };
             sw.BeginWriting().ctx("Schreiben starten")?;
-            Ok(Self { sw, video, audio, done: false })
+            Ok(Self { sw, video, audio, pieces: spec.pieces.then(|| path.to_path_buf()) })
         }
     }
 
@@ -239,10 +251,54 @@ impl Mp4Writer {
 
     /// Schließt die MP4-Datei ab (Index schreiben).
     pub fn finalize(mut self) -> Result<()> {
-        self.done = true;
+        let pieces = self.pieces.take();
         // SAFETY: Schreiber ist gültig; nach Finalize wird er nur noch freigegeben.
-        unsafe { self.sw.Finalize() }.ctx("MP4 abschließen")
+        unsafe { self.sw.Finalize() }.ctx("MP4 abschließen")?;
+        // Offen hält die Datei nur noch der Schreiber.
+        drop(self);
+        if let Some(path) = pieces {
+            // Klappt es nicht, bleibt die Datei, wie sie ist: Die meisten Programme spielen sie auch so.
+            let _ = settle(&path);
+        }
+        Ok(())
     }
+}
+
+/// Macht aus einer Aufnahme in Stücken ein gewöhnliches Video, auch wenn der Schreiber nie fertig wurde. Nach einem Fehler ist die
+/// Datei, wie sie war.
+pub fn settle(path: &Path) -> Result<()> {
+    match try_settle(path) {
+        Ok(Some((seconds, pieces))) => log::info!("Aufnahme abgeschlossen: {seconds:.1} s aus {pieces} Stücken"),
+        Ok(None) => {}
+        Err(e) => {
+            log::warn!("{} bleibt in Stücken: {e:#}", path.display());
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+fn try_settle(path: &Path) -> Result<Option<(f64, usize)>> {
+    // Ein Virenscanner hält eine neue Datei gern kurz fest.
+    let open = || {
+        let mut tries = 0;
+        loop {
+            match std::fs::OpenOptions::new().read(true).write(true).open(path) {
+                Err(_) if tries < 40 => tries += 1,
+                other => return other,
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let Some(flat) = mp4::flatten(&mut open()?)? else { return Ok(None) };
+    // Gegenprobe, solange es sich noch zurücknehmen lässt.
+    let length = reader::length(path);
+    if length.as_ref().is_ok_and(|s| (s - flat.seconds).abs() < 1.0) {
+        return Ok(Some((flat.seconds, flat.fragments)));
+    }
+    let wanted = flat.seconds;
+    flat.undo(&mut open()?)?;
+    bail!("umgebaut {length:?} statt {wanted:.1} s")
 }
 
 /// Tonstrom hinzufügen: hinein PCM, in der Datei AAC mit gleicher Rate und Kanalzahl.

@@ -24,6 +24,8 @@ mod selftest;
 #[cfg(feature = "dev")]
 mod selftest_capture;
 #[cfg(feature = "dev")]
+mod selftest_crash;
+#[cfg(feature = "dev")]
 mod selftest_hotkeys;
 #[cfg(feature = "dev")]
 mod selftest_media;

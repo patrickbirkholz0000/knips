@@ -16,6 +16,7 @@
 //! hotkeyrecord (Kürzel in den Einstellungen ändern, Tasten wie von der Tastatur) — `selftest_hotkeys.rs`;
 //! update (automatische Aktualisierung gegen einen lokalen Feed, installiert nichts) — `selftest_update.rs`;
 //! quit (Beenden und Herunterfahren mit offenen Editoren und laufender Aufnahme) — `selftest_safety.rs`;
+//! crash (Absturz mitten in einer Aufnahme; mit Kindprozess `absturz-kind`) — `selftest_crash.rs`;
 //! cards und screens (Karten mit der echten Maus, Wechsel von Auflösung und Skalierung) — `selftest_screens.rs`;
 //! audio (Ton in Bildschirmvideos, erzeugte Töne) — `selftest_audio.rs`; monitors (zwei Bildschirme mit verschiedener
 //! Skalierung, hochkant, kleiner Bildschirm, HDR, Abstecken) — `selftest_monitors.rs`; soak (Dauerlauf: Es bleibt nichts
@@ -44,8 +45,8 @@ use crate::settings::SettingsStore;
 use crate::store::Store;
 use crate::wm;
 
-const WINDOW_TESTS: [&str; 15] =
-    ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit", "cards", "screens", "audio", "monitors", "soak"];
+const WINDOW_TESTS: [&str; 16] =
+    ["ui", "render", "links", "nomedia", "oldwin", "firstshot", "sharing", "hotkeyrecord", "update", "quit", "crash", "cards", "screens", "audio", "monitors", "soak"];
 
 /// Kindprozess von `links`: Knips mit `knips://pin` als einzigem Argument gestartet. Nach dem Start (und
 /// einer Pause, in der eine verspätete zweite Meldung ankäme) muss genau ein Aufruf angekommen sein.
@@ -151,6 +152,8 @@ pub fn run(args: &[String]) -> Option<i32> {
         "ton" => crate::selftest_audio::play(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1000.0)),
         // Ist für `monitors` das andere Programm, dessen Fenster Knips aufnimmt.
         "flaeche" => crate::selftest_monitors::other_app(&args[2..]),
+        // Nimmt für `crash` auf und endet mittendrin.
+        "absturz-kind" => crate::selftest_crash::child(Path::new(args.get(2).map_or("", |s| s))),
         other => {
             eprintln!("Unbekannter Test: {other}");
             return Some(2);
@@ -842,6 +845,9 @@ fn record(seconds: f64) -> Result<()> {
     let t = Instant::now();
     let duration = recorder.stop()?;
     println!("Stopp: {} ms, Dauer laut Recorder {duration:.2} s", t.elapsed().as_millis());
+    if knips_platform::IS_REAL && knips_core::mp4::flatten(&mut std::fs::File::options().read(true).write(true).open(&path)?)?.is_some() {
+        bail!("Das Video steht nach dem Stopp noch in Stücken da");
+    }
     let info = media::probe(&path)?;
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     println!("Datei: {}×{}, {:.2} s, wirksam {:.1} fps, {} KB", info.width, info.height, info.duration, info.fps, size / 1024);
@@ -1806,6 +1812,7 @@ pub fn after_setup(app: &AppHandle) {
             "hotkeyrecord" => crate::selftest_hotkeys::hotkey_record(&app, &out),
             "update" => crate::selftest_update::update(&app, &out),
             "quit" => crate::selftest_safety::quit(&app, &out),
+            "crash" => crate::selftest_crash::run(&app, &out),
             "cards" => crate::selftest_screens::cards(&app, &out),
             "screens" => crate::selftest_screens::screens(&app, &out),
             "audio" => crate::selftest_audio::audio(&app, &out),

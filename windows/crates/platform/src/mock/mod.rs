@@ -833,6 +833,12 @@ Screenshots funktionieren auch ohne.";
         bail!("Video nur unter Windows")
     }
 
+    /// Eine Aufnahme, die nie fertig wurde (Absturz, Stromausfall), zu einem gewöhnlichen Video machen, soweit sie auf der Platte
+    /// steht. Nach einem Fehler ist die Datei, wie sie war.
+    pub fn settle(_path: &Path) -> Result<()> {
+        Ok(())
+    }
+
     /// Testvideo mit variabler Bildrate (wie eine Bildschirmaufnahme): Bild `i` ab `times[i]` Sekunden,
     /// das letzte bis `duration` (Selbsttest `video`).
     pub fn write_test_video_vfr(

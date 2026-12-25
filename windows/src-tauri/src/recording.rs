@@ -113,14 +113,20 @@ pub fn interrupted() -> Vec<PathBuf> {
     entries.map(|e| e.path()).filter(|p| is_recording_file(p)).collect()
 }
 
-/// Holt unterbrochene Aufnahmen in die Ablage; unlesbare fallen weg. Blockiert (eigener Thread). Liefert die Zahl der
-/// geretteten.
+/// Holt unterbrochene Aufnahmen in die Ablage; unlesbare fallen weg. Geht es gerade nicht (Platte voll, Datei festgehalten),
+/// bleiben sie liegen: Der nächste Start versucht es wieder, bis dahin alle 6 h `app::housekeeping`. Blockiert (eigener
+/// Thread). Liefert die Zahl der geretteten.
 pub fn rescue_interrupted(files: Vec<PathBuf>) -> usize {
     let k = knips();
     let mut rescued = 0;
     for file in files {
+        let settled = knips_platform::media::settle(&file);
         let info = knips_platform::media::probe(&file);
         if !info.as_ref().is_ok_and(|i| i.duration > 0.5) {
+            if settled.is_err_and(|e| e.downcast_ref::<std::io::Error>().is_some_and(|e| e.raw_os_error().is_some())) {
+                log::warn!("Unterbrochene Aufnahme bleibt vorerst liegen: {}", file.display());
+                continue;
+            }
             log::info!("Unterbrochene Aufnahme nicht lesbar: {}", file.display());
             let _ = std::fs::remove_file(&file);
             continue;

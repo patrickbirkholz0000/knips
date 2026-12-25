@@ -182,6 +182,12 @@ pub fn probe(path: &Path) -> Result<VideoInfo> {
     Ok(VideoInfo { duration: m.duration, width: m.w, height: m.h, fps, hevc: m.hevc, has_audio: m.has_audio })
 }
 
+/// Länge in Sekunden, wenn sich das Video lesen lässt.
+pub fn length(path: &Path) -> Result<f64> {
+    let _com = enter()?;
+    Ok(open_rgb(path)?.1.duration)
+}
+
 struct Cur {
     ts: i64,
     sample: IMFSample,

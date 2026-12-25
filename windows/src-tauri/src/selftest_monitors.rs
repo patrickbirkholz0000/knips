@@ -227,7 +227,7 @@ fn taken(before: &Known) -> Result<(CaptureItem, RgbaImage)> {
 }
 
 /// Größte Abweichung der acht Farbbalken (0…255), je in der Mitte gemittelt. `bars`: ihre Lage im Bild.
-fn deviation(img: &RgbaImage, bars: IRect) -> i32 {
+pub(crate) fn deviation(img: &RgbaImage, bars: IRect) -> i32 {
     let n = testinput::PATTERN_COLORS.len() as i32;
     let mut worst = 0;
     for (i, want) in testinput::PATTERN_COLORS.iter().enumerate() {

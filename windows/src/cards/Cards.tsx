@@ -22,6 +22,7 @@ export default function Cards(_: { params: string[]; query: URLSearchParams }) {
   const [shown, setShown] = useState<Shown[]>([]);
   const [hovered, setHovered] = useState<string | null>(null);
   const [headerHover, setHeaderHover] = useState(false);
+  const [awake, setAwake] = useState(false);
   const [flashed, setFlashed] = useState<string | null>(null);
   const flashTimer = useRef<number>();
 
@@ -49,6 +50,15 @@ export default function Cards(_: { params: string[]; query: URLSearchParams }) {
     const t = window.setTimeout(() => setShown((p) => p.filter((s) => !s.leaving)), LEAVE_MS);
     return () => window.clearTimeout(t);
   }, [cards, rows, n]);
+
+  // Verschwindet das Fenster unter der Maus, hält die Seite sie auch danach noch für da, und die nächste Karte käme gleich mit
+  // Schleier und Knöpfen. Deshalb zählt die Maus erst, wenn sie sich über den neuen Karten wirklich bewegt: Dann kommt `mousemove`.
+  const any = n > 0;
+  useEffect(() => {
+    setAwake(false);
+    setHovered(null);
+    setHeaderHover(false);
+  }, [any]);
 
   const total = shown.length;
   const size = panelSize(total, rows);
@@ -83,14 +93,19 @@ export default function Cards(_: { params: string[]; query: URLSearchParams }) {
   };
 
   return (
-    <div className="cards-panel" style={{ width: size.width, height: size.height }} onMouseLeave={() => hover(null)}>
+    <div
+      className={"cards-panel" + (awake ? " awake" : "")}
+      style={{ width: size.width, height: size.height }}
+      onMouseMove={() => setAwake(true)}
+      onMouseLeave={() => hover(null)}
+    >
       {shown.map(({ item, leaving, pos }) => (
         <div key={item.id} className="card-pos" style={{ transform: `translate(${pos.x}px, ${-pos.y}px)` }}>
           <div className={"card-anim" + (leaving ? " leaving" : "")}>
             <div
               className="card-wrap"
               data-card={item.id}
-              onMouseEnter={() => hover(item.id)}
+              onMouseMove={() => hovered !== item.id && hover(item.id)}
               onMouseLeave={() => hover(null)}
               onClick={() => api.itemOpen(item.id)}
               draggable
@@ -153,7 +168,7 @@ export default function Cards(_: { params: string[]; query: URLSearchParams }) {
       {n > 1 && (
         <div
           className={"cards-header" + (headerHover || hovered ? " show" : "")}
-          onMouseEnter={() => setHeaderHover(true)}
+          onMouseMove={() => setHeaderHover(true)}
           onMouseLeave={() => setHeaderHover(false)}
         >
           <button onClick={() => api.cardsDismissAll()}>

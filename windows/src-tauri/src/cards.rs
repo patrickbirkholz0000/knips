@@ -13,6 +13,7 @@ use knips_core::model::{CaptureItem, Id};
 use knips_platform::{monitors, Monitor};
 use parking_lot::Mutex;
 use serde::Serialize;
+use tauri::WebviewWindow;
 
 use crate::app::knips;
 use crate::wm;
@@ -179,7 +180,7 @@ impl Cards {
         self.inner.lock().suspended
     }
 
-    /// Unter der Maus läuft kein Ausblende-Zeitgeber ab.
+    /// Die Maus ist auf eine Karte gegangen oder hat sie verlassen: Dann beginnt die Anzeigedauer von vorn.
     pub fn hover(&self, id: Option<Id>) {
         let ids: Vec<Id> = {
             let mut inner = self.inner.lock();
@@ -221,11 +222,13 @@ impl Cards {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(seconds as u64));
             let cards = &knips().cards;
-            let fire = {
-                let inner = cards.inner.lock();
-                inner.timers.get(&id) == Some(&generation) && inner.hovered != Some(id)
-            };
-            if fire {
+            if cards.inner.lock().timers.get(&id) != Some(&generation) {
+                return;
+            }
+            // Unter der Maus bleibt sie stehen.
+            if cards.under_mouse(id) {
+                cards.schedule_auto_close(id);
+            } else {
                 cards.dismiss(id);
             }
         });
@@ -292,13 +295,23 @@ impl Cards {
         }
     }
 
-    /// Liegt der (globale, physische) Punkt auf einer klickbaren Fläche?
-    fn hit_test(&self, x: i32, y: i32, origin: (i32, i32)) -> bool {
+    /// Klickbare Fläche unter der Maus: erst die Karten der Reihe nach, dann der Knopf darüber.
+    fn hit(&self, window: &WebviewWindow) -> Option<usize> {
+        let origin = window.outer_position().ok()?;
+        let (x, y) = monitors::cursor_pos();
         let inner = self.inner.lock();
-        let Some(m) = inner.monitor.as_ref() else { return false };
-        let s = wm::scale(m);
-        let p = knips_core::geometry::Point::new((x - origin.0) as f64 / s, (y - origin.1) as f64 / s);
-        inner.hit.iter().any(|r| r.contains(p))
+        let s = wm::scale(inner.monitor.as_ref()?);
+        let p = knips_core::geometry::Point::new((x - origin.x) as f64 / s, (y - origin.y) as f64 / s);
+        inner.hit.iter().position(|r| r.contains(p))
+    }
+
+    /// Steht die Maus auf dieser Karte? Gefragt wird Windows, denn die Seite hält sie manchmal noch für da, wo sie vorhin war.
+    fn under_mouse(&self, id: Id) -> bool {
+        if !knips_platform::IS_REAL {
+            return self.inner.lock().hovered == Some(id);
+        }
+        let place = wm::get(&knips().app, LABEL).filter(|_| self.is_visible()).and_then(|w| self.hit(&w));
+        place.is_some_and(|n| self.inner.lock().cards.get(n).is_some_and(|c| c.id == id))
     }
 
     fn is_visible(&self) -> bool {
@@ -327,9 +340,7 @@ pub fn start_click_through() {
                     continue;
                 }
                 let Some(window) = wm::get(&knips().app, LABEL) else { continue };
-                let Ok(pos) = window.outer_position() else { continue };
-                let (x, y) = monitors::cursor_pos();
-                let ignore = !cards.hit_test(x, y, (pos.x, pos.y));
+                let ignore = cards.hit(&window).is_none();
                 if ignoring != Some(ignore) {
                     let _ = window.set_ignore_cursor_events(ignore);
                     ignoring = Some(ignore);

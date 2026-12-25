@@ -271,6 +271,7 @@ pub fn cards(app: &AppHandle, out: &Path) -> Result<()> {
     drop(waiting);
     let gone = eventually(3, || !visible());
     check.ok("Dauert es, steht der Hinweis, bis alles gespeichert ist", told && text == SAVING && gone, format!("erschienen {told}, danach „{text}“, am Ende weg {gone}"));
+    goes_by_itself(app, &mut check)?;
     nothing_old(app, &mut check)?;
     check.done()
 }
@@ -285,6 +286,33 @@ fn plain([r, g, b]: [u8; 3]) -> Result<CaptureItem> {
     let k = knips();
     let item = k.store.add_image(RgbaImage::from_pixel(640, 400, [r, g, b, 255].into()), 1.0, None, None)?;
     k.store.settled(item.id).context("Aufnahme")
+}
+
+/// Ausblenden nach ein paar Sekunden: Unter der Maus bleibt eine Karte stehen. Wo die Maus vorhin stand, zählt nicht.
+fn goes_by_itself(app: &AppHandle, check: &mut Checks) -> Result<()> {
+    println!("Ausblenden von selbst:");
+    let k = knips();
+    let m = monitors::primary();
+    let pair = [plain(RED)?, plain(RED)?];
+    let window = show_cards(app, &pair, &m)?;
+    click_on(&window, ".cards-header button", (0.5, 0.5))?;
+    let gone = |secs: u64| eventually(secs, || !window.is_visible().unwrap_or(true));
+    gone(3);
+    k.settings.update(|s| {
+        s.quick_access_auto_hide = true;
+        s.quick_access_seconds = 3;
+    });
+    show_cards(app, &[plain(GREEN)?], &m)?;
+    check.ok("Maus auf dem Platz von „Alle schließen“: Die nächste Karte geht von selbst", gone(5), format!("Maus bei {:?}", monitors::cursor_pos()));
+    let item = plain(GREEN)?;
+    show_cards(app, std::slice::from_ref(&item), &m)?;
+    hover_on(&window, &card(&item, ""), (0.5, 0.07))?;
+    pause(5000);
+    let stays = window.is_visible().unwrap_or(false);
+    testinput::move_to(m.rect.x + 700, m.rect.y + 300);
+    check.ok("Unter der Maus bleibt sie, danach geht sie", stays && gone(6), format!("blieb {stays}"));
+    k.settings.update(|s| s.quick_access_auto_hide = false);
+    Ok(())
 }
 
 /// Karten, Menü und Einblendung versteckt Knips nur. Erscheinen sie wieder, darf nichts von vorhin aufblitzen: Filmt den
@@ -308,14 +336,20 @@ fn nothing_old(app: &AppHandle, check: &mut Checks) -> Result<()> {
         Ok(())
     };
 
-    for all in [false, true] {
-        let old = plain(RED)?;
-        let window = show_cards(app, std::slice::from_ref(&old), &m)?;
-        let place = area(&window)?;
-        if all { k.cards.dismiss_all() } else { k.cards.dismiss(old.id) }
+    // Platz für zwei Karten übereinander.
+    let place = IRect::new(m.work.x, m.work.bottom() - 400, 300, 400);
+    for (name, count, button) in [("Karte nach „Schließen“", 1, ".card-corner.tl"), ("Karte nach „Alle schließen“", 2, ".cards-header button")] {
+        let old = (0..count).map(|_| plain(RED)).collect::<Result<Vec<_>>>()?;
+        let window = show_cards(app, &old, &m)?;
+        click_on(&window, button, (0.5, 0.5))?;
         eventually(3, || !window.is_visible().unwrap_or(true));
+        // Nach „Schließen“ geht die Maus weg. Auf „Alle schließen“ bleibt sie stehen: Dort ist danach keine Karte mehr, trotzdem kam die
+        // nächste bis 1.0.2 mit Schleier, als stünde die Maus darauf.
+        if count == 1 {
+            testinput::move_to(m.rect.x + 700, m.rect.y + 300);
+        }
         let new = plain(GREEN)?;
-        film(if all { "Karte nach „Alle schließen“" } else { "Karte nach „Schließen“" }, place, RED, Some(GREEN), &|| k.cards.show(new.clone(), m.clone()))?;
+        film(name, place, RED, Some(GREEN), &|| k.cards.show(new.clone(), m.clone()))?;
         k.cards.dismiss_all();
     }
 

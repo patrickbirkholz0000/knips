@@ -2154,7 +2154,7 @@ dependencies = [
 
 [[package]]
 name = "knips"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2182,7 +2182,7 @@ dependencies = [
 
 [[package]]
 name = "knips-core"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2200,7 +2200,7 @@ dependencies = [
 
 [[package]]
 name = "knips-platform"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "image",

@@ -80,7 +80,7 @@ pub fn install(app: &AppHandle) -> anyhow::Result<()> {
             std::thread::sleep(Duration::from_secs(3));
             update_icon(&handle);
             if round <= 20 || round % 10 == 0 {
-                restore(&mut tries);
+                restore(&handle, &mut tries);
             }
         }
     });
@@ -92,14 +92,30 @@ pub fn install(app: &AppHandle) -> anyhow::Result<()> {
 
 /// Direkt nach dem Anmelden ist der Explorer manchmal zu beschäftigt, um das Symbol anzunehmen. Dann liefe Knips unsichtbar,
 /// deshalb meldet es das Symbol neu an. Nach zehn vergeblichen Versuchen hintereinander ist Schluss.
-fn restore(tries: &mut u32) {
-    if !knips_platform::shell::tray_icon_lost() {
+fn restore(app: &AppHandle, tries: &mut u32) {
+    if !lost(app) {
         *tries = 0;
-    } else if *tries < 10 {
+    } else if let Some(window) = window(app).filter(|_| *tries < 10) {
         *tries += 1;
         log::warn!("Symbol fehlt in der Taskleiste, neu angemeldet (Versuch {tries})");
-        knips_platform::shell::readd_tray_icon();
+        knips_platform::shell::readd_tray_icon(window);
     }
+}
+
+/// Fehlt das Symbol, obwohl die Taskleiste da ist und antwortet?
+pub fn lost(app: &AppHandle) -> bool {
+    knips_platform::shell::taskbar_answers() && tray(app).is_some_and(|tray| tray.rect().is_ok_and(|place| place.is_none()))
+}
+
+/// Das verborgene Fenster, an dem das Symbol hängt.
+#[cfg(windows)]
+pub fn window(app: &AppHandle) -> Option<isize> {
+    tray(app)?.with_inner_tray_icon(|icon| icon.window_handle() as isize).ok()
+}
+
+#[cfg(not(windows))]
+pub fn window(_: &AppHandle) -> Option<isize> {
+    None
 }
 
 fn tray(app: &AppHandle) -> Option<TrayIcon> {

@@ -554,13 +554,15 @@ pub mod shell {
         false
     }
 
-    /// Fehlt das Symbol, obwohl die Taskleiste da ist und antwortet?
-    pub fn tray_icon_lost() -> bool {
+    /// Ist die Taskleiste da und antwortet? Auf dem Mac gibt es keine.
+    pub fn taskbar_answers() -> bool {
         false
     }
 
-    /// Meldet das Symbol noch einmal an.
-    pub fn readd_tray_icon() {}
+    /// Meldet das Symbol noch einmal an, das an diesem verborgenen Fenster hängt.
+    pub fn readd_tray_icon(window: isize) {
+        let _ = window;
+    }
 
     /// Liegt das Symbol fest in der Taskleiste oder hinter dem Pfeil? `None`: nicht festzustellen.
     pub fn tray_icon_pinned() -> Option<bool> {
@@ -901,8 +903,9 @@ pub mod testinput {
     pub fn hold(vk: u32, down: bool) {
         let _ = (vk, down);
     }
-    /// Nimmt das Symbol aus dem Infobereich, als hätte Windows es nie angenommen. `false`: Es gab keines.
-    pub fn drop_tray_icon() -> bool {
+    /// Nimmt das Symbol dieses Fensters aus dem Infobereich, als hätte Windows es nie angenommen. `false`: Es gab keines.
+    pub fn drop_tray_icon(window: isize) -> bool {
+        let _ = window;
         false
     }
 

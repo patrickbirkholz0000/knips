@@ -103,12 +103,14 @@ pub fn hold(vk: u32, down: bool) {
     crate::win::hotkeys::press(vk as u16, down);
 }
 
-/// Nimmt das Symbol aus dem Infobereich, als hätte Windows es nie angenommen. `false`: Es gab keines.
-pub fn drop_tray_icon() -> bool {
-    let Some((window, id)) = crate::win::shell::tray_icon() else { return false };
-    let icon = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: window, uID: id, ..Default::default() };
-    // SAFETY: `icon` lebt über den Aufruf.
-    unsafe { Shell_NotifyIconW(NIM_DELETE, &icon).as_bool() }
+/// Nimmt das Symbol dieses Fensters aus dem Infobereich, als hätte Windows es nie angenommen. `false`: Es gab keines.
+pub fn drop_tray_icon(window: isize) -> bool {
+    // Welche Nummer das Symbol hat, weiß nur das Paket `tray-icon`; es zählt ab 1.
+    (1..=9).any(|id| {
+        let icon = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: HWND(window as *mut _), uID: id, ..Default::default() };
+        // SAFETY: `icon` lebt über den Aufruf.
+        unsafe { Shell_NotifyIconW(NIM_DELETE, &icon).as_bool() }
+    })
 }
 
 // ---------------------------------------------------------------- Testfläche

@@ -22,7 +22,7 @@ use crate::hud::TEST_SHOWN;
 use crate::recording::SAVING;
 use crate::selftest::{eventually, probe, shoot};
 use crate::selftest_safety::{alerts, file, is_open, known, new_video, recording_of, wait_js, Checks};
-use crate::wm;
+use crate::{tray, wm};
 
 pub(crate) fn pause(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
@@ -310,8 +310,8 @@ pub fn screens(app: &AppHandle, out: &Path) -> Result<()> {
     let mut check = Checks::default();
     // Das Symbol in der Taskleiste verschwindet, als hätte Windows es beim Anmelden nicht angenommen. Knips merkt das selbst,
     // nachgesehen wird am Ende.
-    let had_icon = !shell::tray_icon_lost();
-    let lost = testinput::drop_tray_icon() && shell::tray_icon_lost();
+    let had_icon = !tray::lost(app);
+    let lost = tray::window(app).is_some_and(testinput::drop_tray_icon) && tray::lost(app);
     println!("Symbol in der Taskleiste: vorher da {had_icon}, fest {:?}, entfernt {lost}", shell::tray_icon_pinned());
 
     println!("{}×{} → {}×{}:", big.0, big.1, small.0, small.1);
@@ -378,7 +378,7 @@ pub fn screens(app: &AppHandle, out: &Path) -> Result<()> {
     crisp_video(app, &mut check)?;
     scaled(app, &mut check, out)?;
     println!("Symbol in der Taskleiste:");
-    check.ok("verschwunden: Knips meldet es wieder an", had_icon && lost && eventually(35, || !shell::tray_icon_lost()), format!("vorher da {had_icon}, entfernt {lost}, fehlt {}", shell::tray_icon_lost()));
+    check.ok("verschwunden: Knips meldet es wieder an", had_icon && lost && eventually(35, || !tray::lost(app)), format!("vorher da {had_icon}, entfernt {lost}, fehlt {}", tray::lost(app)));
     check.done()
 }
 

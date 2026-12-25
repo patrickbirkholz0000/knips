@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{bail, Result};
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, KEYEVENTF_KEYUP, VK_MENU,
 };
@@ -15,12 +15,11 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows::Win32::UI::Shell::{
-    ILCreateFromPathW, ILFree, SHFileOperationW, SHOpenFolderAndSelectItems, SHQueryRecycleBinW, ShellExecuteW, Shell_NotifyIconGetRect,
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, NOTIFYICONIDENTIFIER, SHFILEOPSTRUCTW,
-    SHQUERYRBINFO,
+    ILCreateFromPathW, ILFree, SHFileOperationW, SHOpenFolderAndSelectItems, SHQueryRecycleBinW, ShellExecuteW, FOF_ALLOWUNDO,
+    FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW, SHQUERYRBINFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, FindWindowExW, FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow,
+    AllowSetForegroundWindow, BringWindowToTop, FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow,
     IsIconic, IsWindow, PostMessageW, RegisterWindowMessageW, SetForegroundWindow, ShowWindow, ASFW_ANY, MB_OK, SW_RESTORE, SW_SHOWNORMAL,
 };
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
@@ -102,40 +101,18 @@ pub fn taskbar_light() -> bool {
     hkcu_dword("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme") == Some(1)
 }
 
-/// Das verborgene Fenster, an dem das Symbol von Knips hängt, und dessen Nummer. Beides vergibt das Paket `tray-icon`, das
-/// seine Symbole ab 1 zählt.
-pub(super) fn tray_icon() -> Option<(HWND, u32)> {
-    let mut previous = None;
-    // SAFETY: Aufzählung über Fensterklasse und Vorgänger, `pid` lebt über den Aufruf.
-    unsafe {
-        while let Ok(window) = FindWindowExW(None, previous, w!("tray_icon_app"), None) {
-            let mut pid = 0;
-            GetWindowThreadProcessId(window, Some(&mut pid));
-            if pid == GetCurrentProcessId() {
-                return Some((window, 1));
-            }
-            previous = Some(window);
-        }
-    }
-    None
+/// Ist die Taskleiste da und antwortet? Beim Anmelden dauert das manchmal.
+pub fn taskbar_answers() -> bool {
+    // SAFETY: die Fensterklasse ist ein statischer String, sonst einfache Abfragen.
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|taskbar| !IsHungAppWindow(taskbar).as_bool()) }
 }
 
-/// Fehlt das Symbol, obwohl die Taskleiste da ist und antwortet?
-pub fn tray_icon_lost() -> bool {
-    let Some((window, id)) = tray_icon() else { return false };
-    let icon = NOTIFYICONIDENTIFIER { cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: window, uID: id, ..Default::default() };
-    // SAFETY: `icon` lebt über den Aufruf, die Fensterklasse ist ein statischer String.
-    unsafe {
-        FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|taskbar| !IsHungAppWindow(taskbar).as_bool() && Shell_NotifyIconGetRect(&icon).is_err())
-    }
-}
-
-/// Meldet das Symbol noch einmal an. Dafür bekommt es dieselbe Nachricht wie nach einem Neustart des Explorers.
-pub fn readd_tray_icon() {
-    let Some((window, _)) = tray_icon() else { return };
+/// Meldet das Symbol noch einmal an, das an diesem verborgenen Fenster hängt. Dafür bekommt es dieselbe Nachricht wie nach einem
+/// Neustart des Explorers.
+pub fn readd_tray_icon(window: isize) {
     // SAFETY: eigenes Fenster, die Nachricht trägt keine Daten.
     unsafe {
-        let _ = PostMessageW(Some(window), RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(Some(HWND(window as *mut _)), RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
     }
 }
 

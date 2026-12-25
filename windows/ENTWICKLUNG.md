@@ -552,7 +552,7 @@ Bis 1.0.0 lagen die Originale im Installationsordner und die Einstellungen in `%
   öffnet, bekommt die Einstellungen (`app::second_instance`, wie auf dem Mac). Auf der Startseite führt „Immer zeigen …“ zu den
   Taskleisten-Einstellungen von Windows; ob das Symbol dort schon fest steht, liest `shell::tray_icon_pinned`
   (`HKCU\Control Panel\NotifyIconSettings`, nur Windows 11). Direkt nach dem Anmelden nimmt der Explorer ein Symbol manchmal nicht an, und
-  das Paket `tray-icon` versucht es erst wieder, wenn der Explorer neu startet. Knips sieht deshalb selbst nach (`shell::tray_icon_lost`, in der
+  das Paket `tray-icon` versucht es erst wieder, wenn der Explorer neu startet. Knips sieht deshalb selbst nach (`tray::lost`, in der
   ersten Minute alle 3 s, danach alle 30 s) und meldet es neu an.
 - **Start mit Windows** (`win/autostart.rs`): Der erste Start trägt Knips unter `HKCU\…\Run` ein, für diesen Benutzer und mit
   dem Pfad in Anführungszeichen. Danach gilt, was bei Windows eingestellt ist: Wer den Autostart im Task-Manager abschaltet, bei dem

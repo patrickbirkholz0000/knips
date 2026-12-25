@@ -90,6 +90,16 @@ fn grown(before: &Usage, now: &Usage, times: usize) -> Vec<String> {
     counts.chain(sizes).collect()
 }
 
+/// Nichts zu tun: Dann darf Knips auch kaum rechnen, es läuft den ganzen Tag, auch auf Akku. Anteil an einem Kern.
+fn idle(check: &mut Checks, name: &str, seconds: u64) {
+    rest();
+    pause(2000);
+    let (before, started) = (testusage::busy(), Instant::now());
+    pause(seconds * 1000);
+    let share = testusage::busy().saturating_sub(before).as_secs_f64() / started.elapsed().as_secs_f64();
+    check.ok(name, share < 0.02, format!("{:.2} % eines Kerns", share * 100.0));
+}
+
 /// Auswahl mit dem Kürzel öffnen, sobald sie zu sehen ist.
 fn select() -> Result<()> {
     knips().coordinator.perform(HotkeyAction::CaptureArea);
@@ -229,6 +239,10 @@ pub fn soak(app: &AppHandle) -> Result<()> {
     })?;
 
     println!("am Ende: {:?}, {} Aufnahmen", rest(), known().len());
+    idle(&mut check, "Im Leerlauf rechnet Knips kaum", 15);
+    k.coordinator.capture_fullscreen(CaptureSource::User);
+    opened(app, crate::cards::LABEL).context("kein Kartenfenster")?;
+    idle(&mut check, "… auch wenn eine Karte wartet", 10);
     clipboard::set_disabled(true);
     if let Some(window) = wm::get(app, crate::cards::LABEL) {
         let _ = window.hide();

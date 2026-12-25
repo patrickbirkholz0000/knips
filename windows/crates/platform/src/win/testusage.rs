@@ -2,13 +2,14 @@
 
 use std::collections::HashSet;
 use std::mem::size_of;
+use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetGuiResources, GetProcessHandleCount, OpenProcess, GR_GDIOBJECTS, GR_USEROBJECTS,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentProcessId, GetGuiResources, GetProcessHandleCount, GetProcessTimes, OpenProcess, GR_GDIOBJECTS,
+    GR_USEROBJECTS, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 use crate::types::Usage;
@@ -19,6 +20,29 @@ fn memory(process: HANDLE) -> f64 {
     // SAFETY: `m` ist die erweiterte Fassung der Struktur und nennt ihre Größe.
     let ok = unsafe { K32GetProcessMemoryInfo(process, (&raw mut m).cast::<PROCESS_MEMORY_COUNTERS>(), m.cb) };
     if ok.as_bool() { m.PrivateUsage as f64 / 1048576.0 } else { 0.0 }
+}
+
+/// Rechenzeit eines Prozesses seit seinem Start, auf allen Kernen zusammen.
+fn cpu(process: HANDLE) -> Duration {
+    let [mut created, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: reine Abfrage in eigene Variablen.
+    if unsafe { GetProcessTimes(process, &mut created, &mut ended, &mut kernel, &mut user) }.is_err() {
+        return Duration::ZERO;
+    }
+    // Einheiten von 100 ns.
+    let units = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Duration::from_nanos((units(kernel) + units(user)) * 100)
+}
+
+/// Fragt einen fremden Prozess ab.
+fn ask<T>(id: u32, question: impl FnOnce(HANDLE) -> T) -> Option<T> {
+    // SAFETY: Das Handle wird gleich wieder geschlossen.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        let answer = question(process);
+        let _ = CloseHandle(process);
+        Some(answer)
+    }
 }
 
 /// Alle Prozesse: Nummer, Elternprozess, Zahl der Threads, ob er zu WebView2 gehört.
@@ -39,12 +63,9 @@ fn processes() -> Vec<(u32, u32, u32, bool)> {
     all
 }
 
-pub fn now() -> Usage {
-    let all = processes();
-    // SAFETY: reine Abfragen über den eigenen Prozess.
-    let (me, own) = unsafe { (GetCurrentProcess(), GetCurrentProcessId()) };
-    // Kinder und Kindeskinder, aber nur die von WebView2: Windows vergibt Nummern neu, auch fremde Prozesse nennen als Eltern manchmal
-    // unsere.
+/// Die Prozesse von WebView2, die zu Knips gehören: Kinder und Kindeskinder. Nur die von WebView2, denn Windows vergibt Nummern neu,
+/// auch fremde Prozesse nennen als Eltern manchmal unsere.
+fn web_family(all: &[(u32, u32, u32, bool)], own: u32) -> HashSet<u32> {
     let mut family = HashSet::from([own]);
     loop {
         let more: Vec<u32> = all.iter().filter(|(id, parent, _, web)| *web && family.contains(parent) && !family.contains(id)).map(|p| p.0).collect();
@@ -54,16 +75,22 @@ pub fn now() -> Usage {
         family.extend(more);
     }
     family.remove(&own);
-    let web_memory = family
-        .iter()
-        // SAFETY: Das Handle wird gleich wieder geschlossen.
-        .filter_map(|id| unsafe {
-            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, *id).ok()?;
-            let used = memory(process);
-            let _ = CloseHandle(process);
-            Some(used)
-        })
-        .sum();
+    family
+}
+
+/// Rechenzeit von Knips und seinen WebView2-Prozessen bis jetzt.
+pub fn busy() -> Duration {
+    // SAFETY: reine Abfragen über den eigenen Prozess.
+    let (me, own) = unsafe { (GetCurrentProcess(), GetCurrentProcessId()) };
+    cpu(me) + web_family(&processes(), own).into_iter().filter_map(|id| ask(id, cpu)).sum::<Duration>()
+}
+
+pub fn now() -> Usage {
+    let all = processes();
+    // SAFETY: reine Abfragen über den eigenen Prozess.
+    let (me, own) = unsafe { (GetCurrentProcess(), GetCurrentProcessId()) };
+    let family = web_family(&all, own);
+    let web_memory = family.iter().filter_map(|id| ask(*id, memory)).sum();
     let mut handles = 0;
     // SAFETY: reine Abfragen über den eigenen Prozess.
     unsafe {

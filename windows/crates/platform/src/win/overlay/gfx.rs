@@ -38,7 +38,7 @@ pub struct Scene {
     pub selection: Option<RectF>,
     /// Unterkante des Arbeitsbereichs in pt (Hinweiszeile über der Taskleiste).
     pub work_bottom_pt: f64,
-    /// Textgröße aus den Einstellungen von Windows (1,0 bis 2,25): Hinweiszeile und Größenangabe wachsen mit.
+    /// Textgröße aus den Einstellungen von Windows (1,0 bis 2,25): Hinweiszeile, Größenangabe und Koordinaten wachsen mit.
     pub text: f64,
 }
 
@@ -379,7 +379,7 @@ impl Target {
                 let (lw, lh) = (pill.w * s.text, pill.h * s.text);
                 // nie auf der Lupe (gleiche Bedingung wie Schritt 7)
                 let lupe: Vec<RectF> = match s.mouse {
-                    Some((mx, my)) if !s.window_mode => layout::loupe_bounds(layout::loupe_origin((mx as f64 * k, my as f64 * k), bw, bh)).to_vec(),
+                    Some((mx, my)) if !s.window_mode => layout::loupe_bounds(layout::loupe_origin((mx as f64 * k, my as f64 * k), bw, bh, s.text), bw, s.text).to_vec(),
                     _ => vec![],
                 };
                 let (lx, ly) = layout::size_label_origin_avoiding(sel, lw, lh, bw, bh, &lupe);
@@ -464,7 +464,7 @@ impl Target {
             let k = 1.0 / s.scale;
             let size = layout::LOUPE_SIZE;
             let local = (m.0 as f64 * k, m.1 as f64 * k);
-            let (ox, oy) = layout::loupe_origin(local, bw, bh);
+            let (ox, oy) = layout::loupe_origin(local, bw, bh, s.text);
             let cell = size / layout::LOUPE_PIXELS as f64;
             let ellipse = D2D1_ELLIPSE { point: pt(ox + size / 2.0, oy + size / 2.0), radiusX: (size / 2.0) as f32, radiusY: (size / 2.0) as f32 };
 
@@ -495,8 +495,9 @@ impl Target {
             rt.DrawEllipse(&ring, &self.solid, 2.0, None::<&ID2D1StrokeStyle>);
 
             // Koordinaten unter der Lupe (Pixel im Standbild) als dunkle Pille in Mono
-            let t = layout::loupe_text_rect((ox, oy));
-            self.pill(&t, &f.fmt_loupe, &format!("{}, {}", m.0, m.1));
+            let t = layout::loupe_text_rect((ox, oy), bw, s.text);
+            let pill = RectF::new(0.0, 0.0, layout::LOUPE_TEXT.0, layout::LOUPE_TEXT.1);
+            self.grown(s.text, (t.x, t.y), || self.pill(&pill, &f.fmt_loupe, &format!("{}, {}", m.0, m.1)));
         }
     }
 }

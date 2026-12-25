@@ -1011,6 +1011,11 @@ pub mod testusage {
     pub fn now() -> crate::types::Usage {
         crate::types::Usage::default()
     }
+
+    /// Rechenzeit von Knips und seinen WebView2-Prozessen bis jetzt.
+    pub fn busy() -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 pub mod session {

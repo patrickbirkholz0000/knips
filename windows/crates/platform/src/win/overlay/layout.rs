@@ -155,9 +155,9 @@ pub fn size_label_origin_avoiding(sel: RectF, lw: f64, lh: f64, bw: f64, bh: f64
 }
 
 /// Was die Lupe belegt (Kreis und Koordinaten-Pille), mit 2 pt Luft — für `size_label_origin_avoiding`.
-pub fn loupe_bounds(origin: (f64, f64)) -> [RectF; 2] {
+pub fn loupe_bounds(origin: (f64, f64), bw: f64, text: f64) -> [RectF; 2] {
     let circle = RectF::new(origin.0, origin.1, LOUPE_SIZE, LOUPE_SIZE);
-    [circle.inset(-2.0, -2.0), loupe_text_rect(origin).inset(-2.0, -2.0)]
+    [circle.inset(-2.0, -2.0), loupe_text_rect(origin, bw, text).inset(-2.0, -2.0)]
 }
 
 pub const LOUPE_SIZE: f64 = 132.0;
@@ -184,24 +184,31 @@ pub fn loupe_source(px: i32, py: i32, img_w: i32, img_h: i32) -> Option<LoupeSou
 /// Position der Lupe (pt, oben links). Mac (unten links): `x = lx + 26`, `y = ly - size - 26`;
 /// rechts raus (`x + size > W - 4`) → links vom Zeiger; unten raus (`y < 24`) → über dem Zeiger.
 /// Hier (oben links): unter dem Zeiger `ly + 26`; „y < 24“ unten links heißt
-/// `ly + 26 + size > H - 24`; dann über dem Zeiger: `ly - 26 - size`.
-pub fn loupe_origin(local: (f64, f64), bw: f64, bh: f64) -> (f64, f64) {
+/// `ly + 26 + size > H - 24`; dann über dem Zeiger: `ly - 26 - size`. Die 24 sind das Koordinatenschild
+/// mit etwas Luft, bei größerem Text (`text`) entsprechend mehr.
+pub fn loupe_origin(local: (f64, f64), bw: f64, bh: f64, text: f64) -> (f64, f64) {
     let size = LOUPE_SIZE;
     let mut x = local.0 + 26.0;
     let mut y = local.1 + 26.0;
     if x + size > bw - 4.0 {
         x = local.0 - size - 26.0;
     }
-    if y + size > bh - 24.0 {
-        y = local.1 - 26.0 - size;
+    if y + size > bh - 8.0 - LOUPE_TEXT.1 * text {
+        y = local.1 - 26.0 - size - LOUPE_TEXT.1 * (text - 1.0);
     }
     (x, y)
 }
 
+/// Koordinatenschild der Lupe bei gewöhnlicher Textgröße.
+pub const LOUPE_TEXT: (f64, f64) = (84.0, 16.0);
+
 /// Koordinatenschild unter der Lupe (Mac: 84 × 16, 20 unter der Unterkante des Rahmens
-/// gerechnet ab Lupen-Unterkante, also 4 Abstand).
-pub fn loupe_text_rect(origin: (f64, f64)) -> RectF {
-    RectF::new(origin.0 + LOUPE_SIZE / 2.0 - 42.0, origin.1 + LOUPE_SIZE + 4.0, 84.0, 16.0)
+/// gerechnet ab Lupen-Unterkante, also 4 Abstand). Mit großem Text ist es breiter als die Lupe und bleibt trotzdem
+/// auf dem Bildschirm.
+pub fn loupe_text_rect(origin: (f64, f64), bw: f64, text: f64) -> RectF {
+    let (w, h) = (LOUPE_TEXT.0 * text, LOUPE_TEXT.1 * text);
+    let x = (origin.0 + (LOUPE_SIZE - w) / 2.0).min(bw - w - 4.0).max(4.0);
+    RectF::new(x, origin.1 + LOUPE_SIZE + 4.0, w, h)
 }
 
 /// Hinweiszeile unten mittig (docs/design.md, „Auswahl-Overlay“): `HINT_MARGIN` über dem unteren Rand
@@ -387,14 +394,14 @@ mod tests {
         let (bw, bh) = (1280.0, 800.0);
         // Ziehen in die rechte untere Ecke: Lupe klappt nach oben links, Größe nach innen → Größe weicht aus
         let sel = RectF::new(1220.0, 750.0, 50.0, 40.0);
-        let lupe = loupe_bounds(loupe_origin((1270.0, 790.0), bw, bh));
+        let lupe = loupe_bounds(loupe_origin((1270.0, 790.0), bw, bh, 1.0), bw, 1.0);
         let (x, y) = size_label_origin_avoiding(sel, 70.0, 26.0, bw, bh, &lupe);
         let r = RectF::new(x, y, 70.0, 26.0);
         assert!(lupe.iter().all(|a| r.intersection(a).is_none()), "Größe liegt auf der Lupe: {r:?}");
         assert!(x >= 4.0 && y >= 4.0 && r.right() <= bw && r.bottom() <= bh);
         // große Auswahl, Zeiger in der Mitte: alles bleibt, wo es war
         let sel = RectF::new(300.0, 380.0, 640.0, 300.0);
-        let lupe = loupe_bounds(loupe_origin((700.0, 520.0), bw, bh));
+        let lupe = loupe_bounds(loupe_origin((700.0, 520.0), bw, bh, 1.0), bw, 1.0);
         assert_eq!(size_label_origin_avoiding(sel, 97.0, 26.0, bw, bh, &lupe), size_label_origin(sel, 97.0, 26.0, bw, bh));
         // Lupe über der Größe, darüber ist Platz → über die Auswahl
         let sel = RectF::new(600.0, 300.0, 200.0, 200.0);
@@ -413,19 +420,33 @@ mod tests {
 
     #[test]
     fn loupe_placement() {
-        let (x, y) = loupe_origin((500.0, 300.0), 1920.0, 1080.0);
+        let (x, y) = loupe_origin((500.0, 300.0), 1920.0, 1080.0, 1.0);
         assert_eq!((x, y), (526.0, 326.0));
         // rechts raus → links vom Zeiger
-        let (x, _) = loupe_origin((1900.0, 300.0), 1920.0, 1080.0);
+        let (x, _) = loupe_origin((1900.0, 300.0), 1920.0, 1080.0, 1.0);
         assert_eq!(x, 1900.0 - 132.0 - 26.0);
         // unten raus → über dem Zeiger
-        let (_, y) = loupe_origin((500.0, 1000.0), 1920.0, 1080.0);
+        let (_, y) = loupe_origin((500.0, 1000.0), 1920.0, 1080.0, 1.0);
         assert_eq!(y, 1000.0 - 26.0 - 132.0);
         // Grenzfall: y + size == H - 24 bleibt unten
-        let (_, y) = loupe_origin((500.0, 1080.0 - 24.0 - 132.0 - 26.0), 1920.0, 1080.0);
+        let (_, y) = loupe_origin((500.0, 1080.0 - 24.0 - 132.0 - 26.0), 1920.0, 1080.0, 1.0);
         assert_eq!(y, 1080.0 - 24.0 - 132.0);
-        let t = loupe_text_rect((526.0, 326.0));
+        let t = loupe_text_rect((526.0, 326.0), 1920.0, 1.0);
         assert_eq!(t, RectF::new(526.0 + 66.0 - 42.0, 326.0 + 136.0, 84.0, 16.0));
+    }
+
+    #[test]
+    fn loupe_text_stays_on_screen() {
+        let (bw, bh) = (1024.0, 768.0);
+        for text in [1.0, 1.5, 2.25] {
+            for local in [(1.0, 1.0), (1020.0, 5.0), (3.0, 760.0), (1020.0, 760.0), (868.0, 570.0), (500.0, 600.0), (160.0, 767.0)] {
+                let origin = loupe_origin(local, bw, bh, text);
+                let t = loupe_text_rect(origin, bw, text);
+                assert!(t.x >= 4.0 && t.right() <= bw - 4.0 && t.y >= 0.0 && t.bottom() <= bh, "{text} {local:?}: {t:?}");
+                assert!(t.y > local.1 || t.bottom() < local.1, "{text} {local:?}: Koordinaten unter dem Zeiger, {t:?}");
+                assert_eq!((t.w, t.h), (84.0 * text, 16.0 * text));
+            }
+        }
     }
 
     #[test]

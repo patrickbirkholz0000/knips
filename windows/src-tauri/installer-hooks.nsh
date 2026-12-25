@@ -1,5 +1,8 @@
 ; Knips: Ergaenzungen zum NSIS-Installer von Tauri (tauri.conf.json -> bundle.windows.nsis.installerHooks).
-; (Nur ASCII in dieser Datei: NSIS liest .nsh ohne BOM in der Codepage des Systems.)
+; (Nur ASCII in dieser Datei: NSIS liest .nsh ohne BOM in der Codepage des Systems. Umlaute als ${U+00FC}.)
+;
+; Texte der ersten und der letzten Seite: Tauri bindet diese Datei vor den Seiten ein. Die uebrigen Seiten sprechen
+; den Nutzer mit "Sie" an (Sprachdatei von NSIS), deshalb hier neutral.
 ;
 ; Deinstallieren (nicht beim Aktualisieren, /UPDATE):
 ; - Druck-Taste immer an Windows zurueckgeben, wenn Knips sie uebernommen hat. Knips vermerkt das in
@@ -13,6 +16,12 @@
 ;   Die Bilder im Ablageordner (Bilder\Knips) bleiben - sie gehoeren dem Nutzer.
 ;
 ; Still deinstallieren kennt kein Haekchen: "uninstall.exe /S /DELETEAPPDATA" setzt es.
+
+!define MUI_WELCOMEPAGE_TITLE "Knips installieren"
+!define MUI_WELCOMEPAGE_TEXT "Knips macht Screenshots und Bildschirmvideos und verdeckt darin, was niemand sehen soll, etwa E-Mail-Adressen, Telefon- und Kontonummern.$\r$\n$\r$\nAdministratorrechte sind nicht n${U+00F6}tig. Bilder und Videos bleiben auf diesem Rechner.$\r$\n$\r$\n$_CLICK"
+!define MUI_FINISHPAGE_TITLE "Knips ist installiert"
+!define MUI_FINISHPAGE_TEXT "Knips steht unten rechts in der Taskleiste, manchmal hinter dem kleinen Pfeil.$\r$\n$\r$\nBeim ersten Start zeigt es, welche Tasten was tun."
+!define MUI_FINISHPAGE_RUN_TEXT "Knips starten"
 
 !macro NSIS_HOOK_PREUNINSTALL
   ClearErrors

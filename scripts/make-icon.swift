@@ -7,6 +7,7 @@
 //   windows/design/app-icon-1024.png    Windows-Fassung: abgerundetes Quadrat fast randlos
 //   windows/public/icon.png             = Windows-Fassung (Oberfläche)
 //   windows/src-tauri/icons/*           Icon-Satz wie `tauri icon` (PNG-Größen, icon.ico mit 16…256, icon.icns)
+//   windows/installer/seitenbild.bmp    Bild links auf der ersten und letzten Seite des Windows-Installers
 //
 // Klein (16–48 px) wird das Zeichen nicht nur verkleinert: Strich etwas kräftiger, Linien aufs Pixelraster gelegt.
 // Aufruf: swift scripts/make-icon.swift
@@ -251,6 +252,76 @@ func svg() -> String {
     """
 }
 
+// MARK: - Installer (Windows)
+
+/// Bild links auf der ersten und letzten Seite des Installers: Zeichen und Wortmarke auf Tinte. 164 × 314 Punkte in doppelter
+/// Auflösung, denn vergrößern kann der Installer nur, indem er Zeilen verdoppelt. Beim Verkleinern lässt er welche weg; damit
+/// Rundungen dabei nicht zackig werden, ist jedes Pixel das Mittel aus 2 × 2 (`bmp`).
+func installerSide() -> CGImage {
+    let size = CGSize(width: 164, height: 314), scale: CGFloat = 2
+    let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8,
+                        bytesPerRow: 0, space: srgb, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    ctx.scaleBy(x: scale, y: scale)
+    ctx.saveGState()
+    ctx.translateBy(x: 0, y: size.height)
+    ctx.scaleBy(x: 1, y: -1) // y nach unten
+    let ink = CGGradient(colorsSpace: srgb, colors: [hex(inkTop), hex(inkBottom)] as CFArray, locations: [0, 1])!
+    ctx.drawLinearGradient(ink, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+    let mark = CGRect(x: 34, y: 78, width: 96, height: 96)
+    drawMark(ctx, in: mark, mark: .standard, ink: hex(paper), accent: hex(blue), snap: false)
+    ctx.restoreGState()
+
+    // Wortmarke wie `Wordmark` in Sources/Knips/UI/BrandMark.swift: punktloses ı, der Punkt ist die Lampe.
+    let file = root.appendingPathComponent("Resources/Fonts/Outfit.ttf")
+    let face = (CTFontManagerCreateFontDescriptorsFromURL(file as CFURL) as! [CTFontDescriptor])[0]
+    let weight = CTFontDescriptorCreateCopyWithVariation(face, 0x77676874 as CFNumber, 600) // Achse „wght“
+    let points: CGFloat = 32
+    let font = CTFontCreateWithFontDescriptor(weight, points, nil)
+    func line(_ text: String) -> CTLine {
+        CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): hex(paper),
+        ]))
+    }
+    func width(_ text: String) -> CGFloat { CTLineGetTypographicBounds(line(text), nil, nil, nil) }
+    let left = (size.width - width("kn\u{0131}ps")) / 2, baseline = size.height - 212
+    ctx.textPosition = CGPoint(x: left, y: baseline)
+    CTLineDraw(line("kn\u{0131}ps"), ctx)
+    let dot = points * 0.135
+    let middle = left + width("kn") + width("\u{0131}") / 2
+    ctx.setFillColor(hex(blue))
+    ctx.fillEllipse(in: CGRect(x: middle - dot / 2, y: baseline + CTFontGetXHeight(font) + points * 0.09, width: dot, height: dot))
+    return ctx.makeImage()!
+}
+
+/// .bmp mit 24 Bit und dem alten, kurzen Kopf, den der Installer verlangt. Jedes Pixel ist das Mittel aus 2 × 2.
+func bmp(_ image: CGImage) -> Data {
+    let w = image.width, h = image.height
+    var pixels = [UInt8](repeating: 0, count: w * h * 4)
+    let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: srgb,
+                        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    let row = (w * 3 + 3) / 4 * 4
+    var out = Data()
+    func le(_ v: Int, _ bytes: Int) { for i in 0..<bytes { out.append(UInt8((v >> (8 * i)) & 0xFF)) } }
+    out.append(contentsOf: Array("BM".utf8))
+    le(54 + row * h, 4); le(0, 4); le(54, 4)
+    le(40, 4); le(w, 4); le(h, 4); le(1, 2); le(24, 2)
+    le(0, 4); le(row * h, 4); le(2835, 4); le(2835, 4); le(0, 4); le(0, 4)
+    func mean(_ x: Int, _ y: Int, _ channel: Int) -> UInt8 {
+        var sum = 2
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            sum += Int(pixels[(min(y + dy, h - 1) * w + min(x + dx, w - 1)) * 4 + channel])
+        }
+        return UInt8(sum / 4)
+    }
+    for y in stride(from: h - 1, through: 0, by: -1) {
+        for x in 0..<w { out.append(contentsOf: [mean(x, y, 2), mean(x, y, 1), mean(x, y, 0)]) }
+        out.append(contentsOf: [UInt8](repeating: 0, count: row - w * 3))
+    }
+    return out
+}
+
 // MARK: - Ausgabe
 
 // Vorschau einzelner Größen: swift scripts/make-icon.swift --preview <ordner>
@@ -261,6 +332,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--preview"), i + 1 < CommandLin
         try png(render(size, .mac)).write(to: dir.appendingPathComponent("mac-\(size).png"))
         try png(render(size, .windows)).write(to: dir.appendingPathComponent("win-\(size).png"))
     }
+    try bmp(installerSide()).write(to: dir.appendingPathComponent("installer.bmp"))
     print("Vorschau in \(dir.path)")
     exit(0)
 }
@@ -293,6 +365,7 @@ for (name, size) in [("32x32", 32), ("64x64", 64), ("128x128", 128), ("128x128@2
     try write(png(render(size, .windows)), win + name + ".png")
 }
 try write(ico([16, 20, 24, 32, 40, 48, 64, 256], .windows), win + "icon.ico")
+try write(bmp(installerSide()), "windows/installer/seitenbild.bmp")
 try write(try Data(contentsOf: root.appendingPathComponent("Resources/AppIcon.icns")), win + "icon.icns")
 
-print("Resources/AppIcon.icns, design/app-icon-1024.png, design/app-icon.svg und windows/src-tauri/icons/* geschrieben")
+print("Resources/AppIcon.icns, design/app-icon-1024.png, design/app-icon.svg, windows/src-tauri/icons/* und windows/installer/seitenbild.bmp geschrieben")

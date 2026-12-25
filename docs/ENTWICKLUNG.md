@@ -14,7 +14,7 @@ scripts/install.sh          # baut, ersetzt /Applications/Knips.app, startet sie
 scripts/build.sh            # nur build/Knips.app (Release, signiert)
 swift build                 # nur kompilieren (Debug)
 swift build -Xswiftc -DKNIPS_DEV   # dasselbe mit den Selbsttests (so baut `build.sh` eigene Builds)
-swift scripts/make-icon.swift   # Icon neu erzeugen
+swift scripts/make-icon.swift   # Icons und das Bild im Windows-Installer neu erzeugen
 ```
 
 **Weitergeben:** siehe `RELEASING.md`. Release-Builds baut `scripts/package.sh` (aufgerufen von

@@ -49,6 +49,9 @@
       "nsis": {
         "installMode": "currentUser",
         "installerHooks": "./installer-hooks.nsh",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "../installer/seitenbild.bmp",
         "languages": ["German"],
         "displayLanguageSelector": false
       },

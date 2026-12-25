@@ -11,6 +11,9 @@ protocol RecordingSession: AnyObject, Sendable {
     func stop(deadline: Date?) async throws -> Double
     /// Bricht ab und löscht die Datei.
     func cancel() async
+    /// Nach einem Schreibfehler: beendet die Aufnahme und lässt die Datei, wie sie ist. Lesbar ist sie bis zum letzten
+    /// Zwischenstand. `nil`: Es wurde nichts geschrieben.
+    func abandon() async -> URL?
 }
 
 /// Bildschirmaufnahme mit festen Einstellungen.
@@ -27,6 +30,7 @@ final class ScreenRecordingSession: RecordingSession, @unchecked Sendable {
     func start() async throws { try await recorder.start(options) }
     func stop(deadline: Date?) async throws -> Double { try await recorder.stop(deadline: deadline) }
     func cancel() async { await recorder.cancel() }
+    func abandon() async -> URL? { await recorder.abandon() }
 }
 
 /// SCStream → AVAssetWriter (H.264-MP4). Läuft komplett auf einer eigenen Queue.
@@ -195,13 +199,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// gemischt; geht das nicht (oder nicht bis `deadline`), bleibt die Aufnahme mit getrennten Spuren erhalten.
     func stop(deadline: Date? = nil) async throws -> Double {
         let fm = FileManager.default
-        let duration: Double
-        do {
-            duration = try await finishFile()
-        } catch {
-            if let tracksURL { try? fm.removeItem(at: tracksURL) }
-            throw error
-        }
+        let duration = try await finishFile()
         guard let tracksURL else { return duration }
         do {
             let result = try await AudioMixdown.mix(tracksURL, to: url, deadline: deadline)
@@ -266,6 +264,16 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
         try? FileManager.default.removeItem(at: url)
         try? FileManager.default.removeItem(at: Self.tracksURL(for: url))
+    }
+
+    func abandon() async -> URL? {
+        if let stream { try? await stream.stopCapture() }
+        stream = nil
+        // Ohne `cancelWriting` — das löschte die Datei.
+        queue.sync { writer = nil }
+        let file = tracksURL ?? url
+        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
+        return size > 0 ? file : nil
     }
 
     // MARK: SCStreamOutput

@@ -391,6 +391,8 @@ extension SelfTest {
         let back = await until(5) { store.items.count == before + 1 && !fm.fileExists(atPath: orphan.path) }
         check(back, "Video ohne Eintrag: zurückgeholt")
         check(!fm.fileExists(atPath: old.path), "abgelaufenes Video ohne Eintrag: entfernt")
+        try await safetyOrphanedImages(out, normal, check)
+        try await safetyVanishedFolder(out, normal, check)
 
         // Aufnahme, die nie zu Ende kam (Absturz): bis zum letzten Zwischenstand lesbar.
         let temp = out.appendingPathComponent("absturz", isDirectory: true)
@@ -398,7 +400,7 @@ extension SelfTest {
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)
         try await interruptedVideo(temp.appendingPathComponent("aufnahme-\(UUID().uuidString).mp4"))
         try Data([1, 2, 3]).write(to: temp.appendingPathComponent("aufnahme-kaputt.mp4"))
-        let rescued = await store.rescueRecordings(in: temp)
+        let rescued = await store.rescueRecordings(in: temp).rescued
         check(rescued.count == 1 && (rescued.first?.duration ?? 0) >= 2, "unterbrochene Aufnahme gerettet (\(rescued.map { String(format: "%.1f s", $0.duration ?? 0) }))")
         check(fm.fileExists(atPath: temp.appendingPathComponent("aufnahme-kaputt.mp4").path), "Unlesbares fasst die Rettung nicht an")
         try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-7200)], ofItemAtPath: temp.appendingPathComponent("aufnahme-kaputt.mp4").path)
@@ -419,6 +421,100 @@ extension SelfTest {
         check(sizes.allSatisfy(fits) && sizes[0] == CGSize(width: 2880, height: 1800) && sizes[1] == CGSize(width: 4096, height: 2304),
               "H.264 höchstens 4096×2304 Pixel (\(sizes.map { "\(Int($0.width))×\(Int($0.height))" }.joined(separator: ", ")))")
         check(size(2560, 1600, hevc: true) == CGSize(width: 4096, height: 2560), "HEVC darf 4096×2560")
+    }
+
+    /// Bilder ohne Eintrag: Das unberührte kommt zurück. Das bearbeitete Original ist unzensiert und bleibt in Knips. Passt das
+    /// Bild gerade nirgends hin, versucht es der nächste Start noch einmal.
+    private static func safetyOrphanedImages(_ out: URL, _ normal: URL, _ check: Check) async throws {
+        let store = CaptureStore.shared, fm = FileManager.default
+        guard let png = sampleImage().pngData() else { throw CaptureStore.StoreError.encode }
+        let bare = Paths.items.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let edited = Paths.items.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let taken = Date().addingTimeInterval(-3 * 24 * 3600)
+        for dir in [bare, edited] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try png.write(to: dir.appendingPathComponent("original.png"))
+            try fm.setAttributes([.modificationDate: taken], ofItemAtPath: dir.appendingPathComponent("original.png").path)
+        }
+        try Data("{}".utf8).write(to: edited.appendingPathComponent("document.json"))
+        let before = store.items.count
+        func files() -> Set<String> { Set((try? fm.contentsOfDirectory(atPath: normal.path)) ?? []) }
+        let known = files()
+        // Kein Platz: Der Ordner für den neuen Eintrag lässt sich nicht anlegen.
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: Paths.items.path)
+        store.debugReload()
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: Paths.items.path)
+        check(fm.fileExists(atPath: bare.appendingPathComponent("original.png").path) && store.items.count == before, "Bild ohne Eintrag, kein Platz: bleibt für den nächsten Start")
+        for name in files().subtracting(known) { try? fm.removeItem(at: normal.appendingPathComponent(name)) }
+        store.debugReload()
+        let back = await until(5) { store.items.count == before + 1 && !fm.fileExists(atPath: bare.path) }
+        let item = store.items.first { abs($0.createdAt.timeIntervalSince(taken)) < 2 }
+        check(back && item.map { fm.fileExists(atPath: $0.fileURL.path) } == true, "Bild ohne Eintrag: zurückgeholt, mit seiner Aufnahmezeit (\(item?.title ?? "–"))")
+        check(fm.fileExists(atPath: edited.appendingPathComponent("original.png").path) && files().subtracting(known).count == 1,
+              "bearbeitetes Bild ohne Eintrag: bleibt in Knips, nichts Unzensiertes in der Ablage")
+        try? fm.removeItem(at: edited)
+    }
+
+    /// Der Ablageordner verschwindet zwischen Aufnahme und „Fertig“ (Laufwerk abgezogen, Ordner gelöscht).
+    private static func safetyVanishedFolder(_ out: URL, _ normal: URL, _ check: Check) async throws {
+        let store = CaptureStore.shared, fm = FileManager.default, settings = AppSettings.shared
+        let folder = out.appendingPathComponent("laufwerk", isDirectory: true), fallback = out.appendingPathComponent("standard", isDirectory: true)
+        let blocked = out.appendingPathComponent("gesperrt", isDirectory: true)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: blocked.path)
+        try? fm.removeItem(at: blocked)
+        try fm.createDirectory(at: blocked, withIntermediateDirectories: true)
+        settings.debugSaveFolder = blocked.appendingPathComponent("laufwerk", isDirectory: true)
+        CaptureStore.debugDefaultFolder = fallback
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: blocked.path)
+            settings.debugSaveFolder = nil
+            CaptureStore.debugDefaultFolder = nil
+            try? fm.removeItem(at: folder)
+        }
+        let item = try store.addImage(sampleImage(), scale: 1)
+        await store.waitUntilWritten(item.id)
+        let there = item.fileURL.path.hasPrefix(blocked.path) && fm.fileExists(atPath: item.fileURL.path)
+        // Laufwerk weg: Der Ordner fehlt und lässt sich nicht wieder anlegen.
+        try fm.removeItem(at: settings.saveFolder)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: blocked.path)
+        store.debugWriteFailures.removeAll()
+        let black = blackImage(like: sampleImage())
+        store.saveImage(black, document: ImageDocument(), for: item)
+        await store.waitUntilWritten(item.id)
+        let moved = store.current(item)
+        check(there && moved.fileURL.path.hasPrefix(fallback.path) && ImageIOHelper.load(moved.fileURL).map(isBlack) == true && store.debugWriteFailures.isEmpty,
+              "Laufwerk weg vor „Fertig“: neue Fassung im Standardordner (\(moved.fileURL.lastPathComponent))")
+        // Noch einmal aus demselben Editor (mit der alten Kopie des Eintrags): dieselbe Datei, keine zweite.
+        store.saveImage(black, document: ImageDocument(), for: item)
+        await store.waitUntilWritten(item.id)
+        check(store.current(item).fileURL == moved.fileURL, "das nächste Speichern trifft dieselbe Datei")
+        // Nur gelöscht: Der Ordner entsteht neu.
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: blocked.path)
+        let second = try store.addImage(sampleImage(), scale: 1)
+        await store.waitUntilWritten(second.id)
+        try fm.removeItem(at: settings.saveFolder)
+        store.saveImage(black, document: ImageDocument(), for: second)
+        await store.waitUntilWritten(second.id)
+        check(store.current(second).fileURL == second.fileURL && fm.fileExists(atPath: second.fileURL.path) && store.debugWriteFailures.isEmpty,
+              "Ordner nur gelöscht: neu angelegt, Datei liegt wieder dort")
+    }
+
+    private static func blackImage(like image: CGImage) -> CGImage {
+        let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return ctx.makeImage()!
+    }
+
+    /// Mitte schwarz?
+    private static func isBlack(_ image: CGImage) -> Bool {
+        var pixel: [UInt8] = [255, 255, 255, 255]
+        let ctx = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        ctx?.draw(image, in: CGRect(x: -image.width / 2, y: -image.height / 2, width: image.width, height: image.height))
+        return pixel[0] < 10 && pixel[1] < 10 && pixel[2] < 10
     }
 
     /// Schreibt 6 s Video mit Zwischenständen und kopiert die Datei, bevor der Writer abschließt — wie nach einem Absturz.

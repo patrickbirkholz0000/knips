@@ -92,6 +92,11 @@ import SwiftUI
     /// Countdown → Start → Aufnahme. `showsWindows: false` nur im Selbsttest (Attrappe ohne Bildschirm).
     func run(_ session: RecordingSession, screen: NSScreen?, global: CGRect, isFull: Bool, countdown: Bool, showsWindows: Bool = true) {
         guard phase == .idle else { return }
+        guard !Self.lowOnSpace() else {
+            onError("Zu wenig Speicherplatz", nil,
+                    "Auf dem Volume ist fast kein Platz mehr. Gib etwas Speicher frei, bevor du ein Video aufnimmst.")
+            return
+        }
         self.screen = screen
         self.showsWindows = showsWindows
         recorder = session
@@ -134,10 +139,13 @@ import SwiftUI
             Telemetry.count(.recordingStart)
             self.startDate = Date()
             self.elapsed = 0
+            var ticks = 0
             self.ticker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
                 onMainActor {
                     guard let start = RecordingController.shared.startDate else { return }
                     RecordingController.shared.elapsed = Date().timeIntervalSince(start)
+                    ticks += 1
+                    if ticks % 8 == 0 { RecordingController.shared.checkSpace() }
                 }
             }
             if showsWindows { self.showControls(for: global, fullScreen: isFull) }
@@ -145,8 +153,44 @@ import SwiftUI
         }
     }
 
+    /// Darunter beginnt keine Aufnahme, und eine laufende endet von selbst: Ist das Volume erst voll, lässt sich die
+    /// Datei nicht mehr abschließen und nicht einmal mehr umbenennen.
+    nonisolated static let minimumFreeSpace: Int64 = 300 * 1024 * 1024
+
+    #if KNIPS_DEV
+    /// Nur Selbsttest: so viel ist angeblich frei.
+    nonisolated(unsafe) static var debugFreeSpace: Int64?
+    #endif
+
+    nonisolated static func lowOnSpace() -> Bool {
+        #if KNIPS_DEV
+        if let debugFreeSpace { return debugFreeSpace < minimumFreeSpace }
+        #endif
+        // Mitgezählt wird, was macOS bei Bedarf selbst freiräumt.
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+        guard let values = try? URL(fileURLWithPath: Paths.temp.path).resourceValues(forKeys: keys) else { return false }
+        let free = max(values.volumeAvailableCapacityForImportantUsage ?? 0, Int64(values.volumeAvailableCapacity ?? 0))
+        return free < minimumFreeSpace
+    }
+
+    /// Alle zwei Sekunden während der Aufnahme.
+    func checkSpace() {
+        Task.detached(priority: .utility) {
+            guard Self.lowOnSpace() else { return }
+            await MainActor.run { RecordingController.shared.endEarly("Auf dem Volume ist fast kein Platz mehr.") }
+        }
+    }
+
+    /// Die Aufnahme endet ohne Zutun: speichern, was da ist, und sagen, warum.
+    private func endEarly(_ reason: String) {
+        guard phase == .recording else { return }
+        Log.error("Aufnahme vorzeitig beendet: \(reason)")
+        stop(save: true, reason: reason)
+    }
+
     /// `deadline`: bis wann Mikrofon und Computerton zu einer Spur gemischt sein müssen (nur beim Beenden der App).
-    func stop(save: Bool, deadline: Date? = nil) {
+    /// `reason`: warum die Aufnahme von selbst endet.
+    func stop(save: Bool, deadline: Date? = nil, reason: String? = nil) {
         switch phase {
         case .idle, .finishing:
             return
@@ -178,10 +222,11 @@ import SwiftUI
                 let settings = AppSettings.shared
                 if settings.copyToClipboard { Clipboard.copy(fileURL: item.fileURL) }
                 if settings.showQuickAccess { QuickAccessController.shared.show(item, on: screen) }
+                if let reason { onError("Aufnahme vorzeitig beendet", nil, "\(reason)\n\nDas Video bis dahin ist gespeichert.") }
+            } catch let error as ScreenRecorder.RecorderError {
+                await salvage(recorder, after: error)
             } catch {
                 teardown()
-                // Unvollständige Datei (kein Bild, Writer-Fehler) ist unbrauchbar und bleibt nicht liegen.
-                if error is ScreenRecorder.RecorderError { try? FileManager.default.removeItem(at: recorder.url) }
                 onError("Aufnahme konnte nicht gespeichert werden", error, nil)
             }
         }
@@ -201,23 +246,41 @@ import SwiftUI
 
     /// Stream beendet (Bildschirm abgesteckt, Freigabe entzogen): speichern, was da ist.
     private func streamFailed(_ error: Error, from session: RecordingSession?) {
-        guard let session, recorder === session else { return }
-        Log.error("Aufnahme-Stream beendet: \(error.localizedDescription)")
-        if phase == .recording { stop(save: true) }
+        guard let session, recorder === session, phase == .recording else { return }
+        // Über das Menüleisten-Symbol von macOS beendet: Das weiß der Nutzer selbst.
+        if (error as? SCStreamError)?.code == .userStopped { return stop(save: true) }
+        endEarly("macOS hat die Aufnahme beendet: \(error.localizedDescription)")
     }
 
-    /// Writer nimmt nichts mehr an (z. B. Platte voll): sofort beenden, Teildatei löschen, Bescheid geben.
+    /// Writer nimmt nichts mehr an (z. B. Platte voll): sofort beenden, behalten, was lesbar ist, Bescheid geben.
     private func writerFailed(_ error: Error, from session: RecordingSession?) {
         guard let session, recorder === session, phase == .recording else { return }
         Log.error("Aufnahme abgebrochen, Writer-Fehler: \(error.localizedDescription)")
         phase = .finishing
         hideWindows()
-        finishTask = Task {
-            await session.cancel()
-            teardown()
-            onError("Aufnahme abgebrochen", error,
-                    "Das Video konnte nicht weiter geschrieben werden (\(error.localizedDescription)). Ist der Speicherplatz voll? "
-                        + "Die unvollständige Datei wurde gelöscht.")
+        finishTask = Task { await salvage(session, after: error) }
+    }
+
+    /// Der Writer ist gescheitert. In der Datei steht trotzdem alles bis zum letzten Zwischenstand, es fehlen also höchstens
+    /// die letzten fünf Sekunden (gemessen auf einem vollen Volume: 20,0 von 24,8 s).
+    private func salvage(_ session: RecordingSession, after error: Error) async {
+        let screen = self.screen ?? NSScreen.withMouse
+        var outcome = CaptureStore.Rescue.unreadable
+        if let file = await session.abandon() { outcome = await CaptureStore.shared.rescue(file, scale: scale, createdAt: Date()) }
+        if outcome == .unreadable { await session.cancel() }
+        teardown()
+        let why = "Das Video konnte nicht weiter geschrieben werden: \(error.localizedDescription)"
+        switch outcome {
+        case .saved(let item):
+            Telemetry.count(.recordingSaved)
+            if AppSettings.shared.showQuickAccess { QuickAccessController.shared.show(item, on: screen) }
+            onError("Aufnahme vorzeitig beendet", error, "\(why)\n\nDas Video bis kurz davor ist gespeichert.")
+        case .waiting:
+            onError("Aufnahme vorzeitig beendet", error,
+                    "\(why)\n\nDas Video bis kurz davor ist gesichert, passt aber gerade nicht in die Ablage. Gib Speicher frei "
+                        + "und starte Knips neu, dann liegt es dort.")
+        case .unreadable:
+            onError("Aufnahme konnte nicht gespeichert werden", error, nil)
         }
     }
 

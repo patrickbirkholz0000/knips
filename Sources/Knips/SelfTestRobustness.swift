@@ -479,16 +479,51 @@ extension SelfTest {
         try await Task.sleep(nanoseconds: 1_200_000_000)
         if !inCountdown || counted.started || rc.phase != .idle { problems.append("Countdown-Abbruch: gestartet \(counted.started), Phase \(rc.phase)") }
 
-        // Writer-Fehler (Platte voll): sofort beenden, Datei verwerfen, Meldung.
+        // Writer-Fehler in den ersten Sekunden: noch kein Zwischenstand, also Datei verwerfen, Meldung.
         let failing = FakeRecordingSession()
         run(failing)
         _ = await until(2) { rc.phase == .recording }
         rc.debugWriterFailed(CocoaError(.fileWriteOutOfSpace))
         _ = await until(2) { rc.phase == .idle }
-        if !failing.cancelled || rc.phase != .idle || errors.last != "Aufnahme abgebrochen" {
+        if !failing.cancelled || rc.phase != .idle || errors.last != "Aufnahme konnte nicht gespeichert werden" {
             problems.append("Writer-Fehler: verworfen \(failing.cancelled), Phase \(rc.phase), Meldung \(errors)")
         }
-        print("  Writer-Fehler: Aufnahme beendet, Datei verworfen, Meldung „\(errors.last ?? "–")“")
+        print("  Writer-Fehler, nichts lesbar: Datei verworfen, Meldung „\(errors.last ?? "–")“")
+
+        // Später, oder erst beim Abschließen: Was lesbar ist, kommt in die Ablage.
+        let store = CaptureStore.shared
+        AppSettings.shared.showQuickAccess = false
+        for stops in [false, true] {
+            let broken = FakeRecordingSession(sample: true, failsToFinish: stops)
+            let before = store.items.count
+            run(broken)
+            _ = await until(5) { rc.phase == .recording }
+            if stops { rc.stop(save: true) } else { rc.debugWriterFailed(CocoaError(.fileWriteOutOfSpace)) }
+            _ = await until(5) { rc.phase == .idle }
+            let saved = store.items.count == before + 1 && store.items.first.map { $0.kind == .video && FileManager.default.fileExists(atPath: $0.fileURL.path) } == true
+            if !saved || broken.cancelled || errors.last != "Aufnahme vorzeitig beendet" {
+                problems.append("Schreibfehler \(stops ? "beim Abschließen" : "mittendrin"): gespeichert \(saved), verworfen \(broken.cancelled), Meldung \(errors)")
+            }
+            print("  Schreibfehler \(stops ? "beim Abschließen" : "mittendrin"): Video gespeichert, Meldung „\(errors.last ?? "–")“")
+        }
+
+        // Volume fast voll: Es beginnt keine Aufnahme, und eine laufende endet rechtzeitig von selbst.
+        RecordingController.debugFreeSpace = 100 << 20
+        let refused = FakeRecordingSession()
+        run(refused)
+        if refused.starting || rc.phase != .idle || errors.last != "Zu wenig Speicherplatz" { problems.append("Volume voll: trotzdem gestartet, Meldung \(errors)") }
+        RecordingController.debugFreeSpace = nil
+        let filling = FakeRecordingSession(sample: true)
+        let before = store.items.count
+        run(filling)
+        _ = await until(5) { rc.phase == .recording }
+        RecordingController.debugFreeSpace = 100 << 20
+        let ended = await until(6) { rc.phase == .idle }
+        RecordingController.debugFreeSpace = nil
+        if !ended || store.items.count != before + 1 || errors.last != "Aufnahme vorzeitig beendet" {
+            problems.append("Volume läuft voll: beendet \(ended), gespeichert \(store.items.count - before), Meldung \(errors)")
+        }
+        print("  Volume fast voll: keine neue Aufnahme, eine laufende endet und ist gespeichert")
 
         // Beenden während der Aufnahme: Stoppen und Speichern wird abgewartet.
         let quitting = FakeRecordingSession()
@@ -509,22 +544,34 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
     private(set) var started = false
     private(set) var stopped = false
     private(set) var cancelled = false
+    /// Mit Datei: ein kurzes Testvideo unter `url`.
+    let sample: Bool
+    /// Der Abschluss der Datei scheitert.
+    let failsToFinish: Bool
 
-    init(startDelay: Double = 0) { self.startDelay = startDelay }
+    init(startDelay: Double = 0, sample: Bool = false, failsToFinish: Bool = false) {
+        self.startDelay = startDelay
+        self.sample = sample
+        self.failsToFinish = failsToFinish
+    }
 
     func start() async throws {
         starting = true
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             DispatchQueue.main.asyncAfter(deadline: .now() + startDelay) { done.resume() }
         }
+        if sample { _ = try await SelfTest.makeSampleVideo(url, seconds: 1) }
         started = true
     }
 
     func stop(deadline: Date?) async throws -> Double {
         stopped = true
-        throw ScreenRecorder.RecorderError.noFrames
+        guard sample else { throw ScreenRecorder.RecorderError.noFrames }
+        if failsToFinish { throw ScreenRecorder.RecorderError.writer("Abschluss") }
+        return 1
     }
 
     func cancel() async { cancelled = true }
+    func abandon() async -> URL? { sample ? url : nil }
 }
 #endif

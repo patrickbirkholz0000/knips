@@ -79,10 +79,11 @@ import UniformTypeIdentifiers
             pin: { item in
                 Task {
                     await CaptureStore.shared.waitUntilWritten(item.id)
+                    let item = CaptureStore.shared.current(item)
                     if let img = ImageIOHelper.load(item.fileURL) { PinWindowController.pin(img, scale: item.displayScale) }
                 }
             },
-            reveal: { item in NSWorkspace.shared.activateFileViewerSelecting([item.fileURL]) },
+            reveal: { item in NSWorkspace.shared.activateFileViewerSelecting([CaptureStore.shared.current(item).fileURL]) },
             copyText: { item in Self.copyText(of: item) },
             delete: { [weak self] item in
                 self?.dismiss(item.id)
@@ -98,7 +99,7 @@ import UniformTypeIdentifiers
         Telemetry.count(.copyText)
         Task {
             await CaptureStore.shared.waitUntilWritten(item.id)
-            let url = item.fileURL
+            let url = CaptureStore.shared.current(item).fileURL
             let text = await Task.detached(priority: .userInitiated) { () -> String in
                 guard let image = ImageIOHelper.load(url) else { return "" }
                 return TextLayout.plainText(TextLayout.lines(in: image))
@@ -159,6 +160,7 @@ import UniformTypeIdentifiers
         if item.kind == .image { Telemetry.count(.copyImage) }
         Task {
             await CaptureStore.shared.waitUntilWritten(item.id)
+            let item = CaptureStore.shared.current(item)
             switch item.kind {
             case .image: Clipboard.copy(imageFile: item.fileURL, item: item.id)
             case .video, .gif: Clipboard.copy(fileURL: item.fileURL)
@@ -557,7 +559,7 @@ struct Thumbnail: View {
 @MainActor enum DragProvider {
     static func make(for item: CaptureItem) -> NSItemProvider {
         Telemetry.count(.dragOut)
-        let url = item.fileURL
+        let url = CaptureStore.shared.current(item).fileURL
         // Fertige Datei: normaler Datei-Drag (funktioniert überall, auch im Finder).
         if !CaptureStore.shared.isWriting(item.id), let ready = NSItemProvider(contentsOf: url) { return ready }
         let type: UTType = switch item.kind {
@@ -570,7 +572,7 @@ struct Thumbnail: View {
         provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { completion in
             Task { @MainActor in
                 await CaptureStore.shared.waitUntilWritten(item.id)
-                completion(url, false, nil)
+                completion(CaptureStore.shared.current(item).fileURL, false, nil)
             }
             return nil
         }

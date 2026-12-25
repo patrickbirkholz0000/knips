@@ -112,11 +112,7 @@ struct VideoDocument: Codable, Equatable {
     private init() {
         Paths.ensure(Paths.items)
         load()
-        Task {
-            // Erst retten, dann aufräumen. In der Test-Sandbox gehört `$TMPDIR/Knips` der installierten App.
-            if Paths.testRoot == nil, !Self.otherInstanceRuns { await self.rescueRecordings(in: Paths.temp) }
-            Task.detached(priority: .utility) { Self.cleanTemp() }
-        }
+        Task { await self.tidyTemp() }
         // Knips läuft oft wochenlang durch: abgelaufene Originale nicht nur beim Start entfernen.
         housekeeping = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { _ in
             onMainActor { CaptureStore.shared.purgeExpired() }
@@ -138,7 +134,8 @@ struct VideoDocument: Codable, Equatable {
     /// Legt den Eintrag sofort an; Kodieren und Schreiben laufen im Hintergrund.
     /// Das Original bleibt in voller Auflösung (für spätere Bearbeitung), die Datei im Ablageordner
     /// kommt aus `output` (ggf. verkleinert, im gewählten Format).
-    func addImage(_ image: CGImage, scale: CGFloat, output outputPromise: ImagePromise? = nil, name: String? = nil) throws -> CaptureItem {
+    func addImage(_ image: CGImage, scale: CGFloat, output outputPromise: ImagePromise? = nil, name: String? = nil,
+                  createdAt: Date = Date()) throws -> CaptureItem {
         let id = UUID()
         let settings = AppSettings.shared
         var promise = outputPromise ?? settings.outputPromise(sourceScale: scale) { image }
@@ -151,15 +148,15 @@ struct VideoDocument: Codable, Equatable {
                 rendered.image.map { ($0, $0.pngData(pointScale: rendered.pointScale), rendered.pointScale) }
             })
         }
-        let output = try uniqueOutputURL(base: name ?? "Knips \(Format.fileDate.string(from: Date()))", ext: promise.format.fileExtension)
+        let output = try uniqueOutputURL(base: name ?? "Knips \(Format.fileDate.string(from: createdAt))", ext: promise.format.fileExtension)
         reservedNames.insert(output.path)
-        var item = CaptureItem(id: id, kind: .image, createdAt: Date(), fileURL: output,
+        var item = CaptureItem(id: id, kind: .image, createdAt: createdAt, fileURL: output,
                                pixelWidth: width, pixelHeight: height, scale: Double(scale))
         item.outputScale = Double(scale * factor)
         Paths.ensure(directory(for: item))
         item.revision = 1
         persist(item)
-        items.insert(item, at: 0)
+        items.insert(item, at: items.firstIndex { $0.createdAt <= createdAt } ?? items.count)
         remember(image, for: id)
         ThumbnailCache.shared.seed(item, image: image)
         // Original verlustfrei in voller Auflösung; bei gleicher Ausgabe dieselben Daten wiederverwenden. Nie die
@@ -170,7 +167,10 @@ struct VideoDocument: Codable, Equatable {
         beginWrite(id)
         writes[id] = Task.detached(priority: .userInitiated) {
             let originalError = Self.write(await original.value(), to: originalURL)
-            let failure = Self.write(await promise.value(), to: output) ?? originalError
+            var failure = Self.write(await promise.value(), to: output)
+            // Laufwerk voll oder gerade abgezogen: lieber in den Standardordner als gar nicht.
+            if failure != nil, await self.divert(id, from: output, promise) { failure = nil }
+            let problem = failure ?? originalError
             let thumb = ImageIOHelper.downscale(image, maxPixel: 640)
             if let error = Self.write(thumb.pngData(), to: thumbURL) { Log.error("Vorschaubild nicht geschrieben: \(error.localizedDescription)") }
             await MainActor.run {
@@ -178,10 +178,30 @@ struct VideoDocument: Codable, Equatable {
                 self.reservedNames.remove(output.path)
                 self.settleOutput(id, promise)
                 self.endWrite(id)
-                if let failure { self.reportWriteFailure(failure, "Aufnahme konnte nicht gespeichert werden") }
+                if let problem { self.reportWriteFailure(problem, "Aufnahme konnte nicht gespeichert werden") }
             }
         }
         return item
+    }
+
+    /// Schreibt die Datei einer Aufnahme in den Standardordner, weil es in `output` nicht ging, und stellt den Eintrag um.
+    private func divert(_ id: UUID, from output: URL, _ promise: ImagePromise) async -> Bool {
+        guard let folder = Self.defaultFolder,
+              folder.standardizedFileURL.path != output.deletingLastPathComponent().standardizedFileURL.path,
+              let other = try? uniqueOutputURL(base: output.deletingPathExtension().lastPathComponent, ext: output.pathExtension, in: folder) else { return false }
+        reservedNames.insert(other.path)
+        defer { reservedNames.remove(other.path) }
+        let written = await Task.detached(priority: .userInitiated) { Self.write(await promise.value(), to: other) == nil }.value
+        guard written else { return false }
+        // Inzwischen gelöscht: Dann soll sie auch hier nicht liegen bleiben.
+        guard let item = item(with: id) else {
+            try? FileManager.default.removeItem(at: other)
+            return true
+        }
+        _ = bump(item) { $0.fileURL = other }
+        Log.error("Ablageordner nicht erreichbar: \(output.deletingLastPathComponent().path) – gespeichert in \(folder.path)")
+        HUD.show("Ablageordner nicht erreichbar – gespeichert in „Bilder/Knips“", symbol: "exclamationmark.triangle.fill")
+        return true
     }
 
     /// Schreibt atomar und liefert den Fehler, statt ihn zu verschlucken (`nil` = geschrieben).
@@ -374,13 +394,25 @@ struct VideoDocument: Codable, Equatable {
         }
         let previous = writes[item.id]
         let docData = try? JSONEncoder().encode(document)
-        let docURL = documentURL(for: item), output = item.fileURL, thumbURL = thumbnailURL(for: item)
+        let docURL = documentURL(for: item), thumbURL = thumbnailURL(for: item)
         let id = item.id
         beginWrite(id)
         writes[item.id] = Task.detached(priority: .userInitiated) {
             await previous?.value
+            // Erst jetzt: Der Schreibvorgang davor kann ausgewichen sein.
+            let output = await self.current(updated).fileURL
             let docError = Self.write(docData, to: docURL)
-            let failure = Self.write(await promise.value(), to: output) ?? docError
+            var failure = Self.write(await promise.value(), to: output)
+            if failure != nil {
+                if (try? Self.usableFolder(output.deletingLastPathComponent(), fallback: nil)) != nil {
+                    // Der Ordner war nur gelöscht und ist jetzt wieder da. Lässt sich bloß die Datei nicht ersetzen, bleibt es
+                    // ein Fehler: Sonst läge dort unbemerkt die alte Fassung, womöglich unzensiert.
+                    failure = Self.write(await promise.value(), to: output)
+                } else if await self.divert(id, from: output, promise) {
+                    failure = nil
+                }
+            }
+            let problem = failure ?? docError
             let thumb = await promise.imageValue().map { ImageIOHelper.downscale($0, maxPixel: 640) }
             if let thumb, let error = Self.write(thumb.pngData(), to: thumbURL) {
                 Log.error("Vorschaubild nicht geschrieben: \(error.localizedDescription)")
@@ -389,7 +421,7 @@ struct VideoDocument: Codable, Equatable {
                 if let thumb { ThumbnailCache.shared.seed(updated, image: thumb) }
                 self.settleOutput(id, promise)
                 self.endWrite(id)
-                if let failure { self.reportWriteFailure(failure, "Änderungen konnten nicht gespeichert werden") }
+                if let problem { self.reportWriteFailure(problem, "Änderungen konnten nicht gespeichert werden") }
             }
         }
         return updated
@@ -398,6 +430,7 @@ struct VideoDocument: Codable, Equatable {
     @discardableResult
     func saveVideo(exported url: URL?, document: VideoDocument, for item: CaptureItem) async throws -> CaptureItem {
         let docData = try JSONEncoder().encode(document)
+        let item = current(item)
         // Liegt das Video noch nicht im Ablageordner, zeigt der Eintrag auf das Original — das wird nie überschrieben.
         let fileURL = isUnplaced(item) ? try uniqueOutputURL(base: "Knips Aufnahme \(Format.fileDate.string(from: item.createdAt))", ext: "mp4") : item.fileURL
         let docURL = documentURL(for: item), original = originalURL(for: item)
@@ -431,6 +464,7 @@ struct VideoDocument: Codable, Equatable {
     }
 
     func delete(_ item: CaptureItem) {
+        let item = current(item)
         items.removeAll { $0.id == item.id }
         memory.removeAll { $0.0 == item.id }
         let pending = writes[item.id]
@@ -448,6 +482,10 @@ struct VideoDocument: Codable, Equatable {
     }
 
     func item(with id: UUID) -> CaptureItem? { items.first { $0.id == id } }
+
+    /// Heutiger Stand: Karten und Editoren halten eine Kopie, und die Datei kann inzwischen woanders liegen (`divert`,
+    /// `placeVideo`).
+    func current(_ item: CaptureItem) -> CaptureItem { self.item(with: item.id) ?? item }
 
     /// Platzbedarf der Originale in Bytes.
     func storageSize() -> Int64 {
@@ -509,8 +547,7 @@ struct VideoDocument: Codable, Equatable {
     /// alle 6 h). Die Dateien im Ablageordner bleiben; was gerade geschrieben wird, kommt beim nächsten Mal dran.
     func purgeExpired(now: Date = Date(), days: Int? = nil) {
         let days = days ?? AppSettings.shared.retentionDays
-        let recording = RecordingController.shared.activeFiles
-        Task.detached(priority: .utility) { Self.cleanTemp(keeping: recording) }
+        Task { await self.tidyTemp() }
         guard days > 0 else { return }
         let cutoff = now.addingTimeInterval(-Double(days) * 24 * 3600)
         let expired = items.filter { $0.createdAt < cutoff && !isWriting($0.id) && !isUnplaced($0) }
@@ -521,6 +558,17 @@ struct VideoDocument: Codable, Equatable {
         for id in ids { writes[id] = nil }
         let dirs = expired.map { directory(for: $0) }
         Task.detached(priority: .utility) { for dir in dirs { try? FileManager.default.removeItem(at: dir) } }
+    }
+
+    /// `$TMPDIR/Knips`: erst unterbrochene Aufnahmen retten, dann Reste aufräumen (beim Start und alle 6 h). Was lesbar
+    /// ist, aber gerade nirgends hinpasst, bleibt für den nächsten Versuch.
+    private func tidyTemp() async {
+        var keep = RecordingController.shared.activeFiles
+        // In der Test-Sandbox gehört der Ordner der installierten App.
+        if Paths.testRoot == nil, !Self.otherInstanceRuns {
+            keep.formUnion(await rescueRecordings(in: Paths.temp, except: keep).waiting)
+        }
+        Task.detached(priority: .utility) { [keep] in Self.cleanTemp(keeping: keep) }
     }
 
     /// Reste in `$TMPDIR/Knips` (Aufnahmen und Exporte, etwa nach einem Absturz): alles, woran seit einer
@@ -554,33 +602,56 @@ struct VideoDocument: Codable, Equatable {
         }
     }
 
-    /// Holt unterbrochene Aufnahmen in den Ablageordner. Unlesbare (Abbruch in den ersten Sekunden) räumt `cleanTemp` weg.
-    @discardableResult
-    func rescueRecordings(in folder: URL) async -> [CaptureItem] {
-        var rescued: [CaptureItem] = []
-        for url in Self.interruptedRecordings(in: folder) {
-            guard let duration = try? await AVURLAsset(url: url).load(.duration).seconds, duration > 0.5 else { continue }
-            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
-            var source = url
-            if url.lastPathComponent.hasSuffix(".spuren.mp4") {
-                // Mikrofon und Computerton wie sonst nach dem Stopp zu einer Spur mischen.
-                let mixed = folder.appendingPathComponent("gerettet-\(UUID().uuidString).mp4")
-                if (try? await AudioMixdown.mix(url, to: mixed, deadline: nil)) != nil {
-                    source = mixed
-                } else {
-                    try? FileManager.default.removeItem(at: mixed)
-                }
+    enum Rescue: Equatable {
+        case saved(CaptureItem)
+        /// Lesbar, aber gerade nirgends unterzubringen (Volume voll) — die Datei bleibt, wo sie ist.
+        case waiting
+        /// Abbruch in den ersten Sekunden: kein Zwischenstand.
+        case unreadable
+    }
+
+    /// Holt eine Aufnahme, die nie abgeschlossen wurde, in den Ablageordner.
+    func rescue(_ url: URL, scale: CGFloat = 1, createdAt: Date) async -> Rescue {
+        guard let duration = try? await AVURLAsset(url: url).load(.duration).seconds, duration > 0.5 else { return .unreadable }
+        var source = url
+        if url.lastPathComponent.hasSuffix(".spuren.mp4") {
+            // Mikrofon und Computerton wie sonst nach dem Stopp zu einer Spur mischen.
+            let mixed = url.deletingLastPathComponent().appendingPathComponent("gerettet-\(UUID().uuidString).mp4")
+            if (try? await AudioMixdown.mix(url, to: mixed, deadline: nil)) != nil {
+                source = mixed
+            } else {
+                try? FileManager.default.removeItem(at: mixed)
             }
-            guard let item = try? await addVideo(from: source, scale: 1, createdAt: date) else { continue }
+        }
+        do {
+            let item = try await addVideo(from: source, scale: scale, createdAt: createdAt)
             if source != url { try? FileManager.default.removeItem(at: url) }
-            rescued.append(item)
+            return .saved(item)
+        } catch {
+            Log.error("Aufnahme nicht abgelegt: \(error.localizedDescription)")
+            if source != url { try? FileManager.default.removeItem(at: source) }
+            return .waiting
+        }
+    }
+
+    /// Holt alle unterbrochenen Aufnahmen in den Ablageordner. Unlesbare räumt `cleanTemp` weg; `waiting` muss es verschonen.
+    @discardableResult
+    func rescueRecordings(in folder: URL, except active: Set<String> = []) async -> (rescued: [CaptureItem], waiting: Set<String>) {
+        var rescued: [CaptureItem] = [], waiting: Set<String> = []
+        for url in Self.interruptedRecordings(in: folder) where !active.contains(url.lastPathComponent) {
+            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+            switch await rescue(url, createdAt: date) {
+            case .saved(let item): rescued.append(item)
+            case .waiting: waiting.insert(url.lastPathComponent)
+            case .unreadable: break
+            }
         }
         if let last = rescued.last {
             Log.info("Unterbrochene Aufnahmen gerettet: \(rescued.count)")
             HUD.show("Unterbrochene Aufnahme gerettet", symbol: "lifepreserver.fill")
             if AppSettings.shared.showQuickAccess, let screen = NSScreen.main { QuickAccessController.shared.show(last, on: screen) }
         }
-        return rescued
+        return (rescued, waiting)
     }
 
     private func load() {
@@ -596,11 +667,13 @@ struct VideoDocument: Codable, Equatable {
                   let item = try? JSONDecoder().decode(CaptureItem.self, from: data) else {
                 // Original ohne lesbaren Eintrag (Absturz, volle Platte): zurückholen statt löschen, solange es nicht
                 // ohnehin abgelaufen ist.
-                if let original = Self.orphanedOriginal(in: dir, newerThan: cutoff) {
-                    orphans.append(original)
-                } else {
+                guard let original = Self.orphanedOriginal(in: dir, newerThan: cutoff) else {
                     try? fm.removeItem(at: dir)
+                    continue
                 }
+                // War sie schon bearbeitet, liegt die zensierte Fassung im Ablageordner. Das Original gehört dort nicht
+                // hin: Es bleibt in Knips, bis es verfällt.
+                if !fm.fileExists(atPath: dir.appendingPathComponent("document.json").path) { orphans.append(original) }
                 continue
             }
             if item.createdAt < cutoff, !isUnplaced(item) {
@@ -637,12 +710,25 @@ struct VideoDocument: Codable, Equatable {
         for original in orphans {
             let dir = original.deletingLastPathComponent()
             let date = (try? original.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
-            if original.pathExtension == "mp4" {
+            do {
+                if original.pathExtension == "mp4" {
+                    Log.info("Aufnahme zurückgeholt: \(try await addVideo(from: original, scale: 1, createdAt: date).title)")
+                } else if let image = ImageIOHelper.load(original) {
+                    let added = try addImage(image, scale: 1, createdAt: date)
+                    await waitUntilWritten(added.id)
+                    guard FileManager.default.fileExists(atPath: originalURL(for: added).path) else {
+                        // Kein Platz: den halben Eintrag zurücknehmen, der nächste Start versucht es noch einmal.
+                        items.removeAll { $0.id == added.id }
+                        try? FileManager.default.removeItem(at: directory(for: added))
+                        continue
+                    }
+                    Log.info("Aufnahme zurückgeholt: \(added.title)")
+                }
+            } catch StoreError.videoMove {
+                continue
+            } catch {
                 // Unlesbar: nichts zu retten.
-                if let added = try? await addVideo(from: original, scale: 1, createdAt: date) { Log.info("Aufnahme zurückgeholt: \(added.title)") }
-            } else if let image = ImageIOHelper.load(original), let added = try? addImage(image, scale: 1) {
-                await waitUntilWritten(added.id)
-                Log.info("Aufnahme zurückgeholt: \(added.title)")
+                Log.error("Aufnahme nicht zurückgeholt: \(error.localizedDescription)")
             }
             try? FileManager.default.removeItem(at: dir)
         }
@@ -734,7 +820,7 @@ struct VideoDocument: Codable, Equatable {
             case .read: "Die Datei konnte nicht gelesen werden."
             case .videoMove(let temp, let error):
                 "Das Video konnte nicht übernommen werden (\(error.localizedDescription)). "
-                    + "Die Aufnahme liegt vorerst unter \(temp.path) – bitte gleich sichern, Knips räumt den Ordner nach einer Stunde auf."
+                    + "Es liegt vorerst unter \(temp.path). Sobald wieder Platz ist, legt Knips es beim nächsten Start in der Ablage ab."
             }
         }
     }

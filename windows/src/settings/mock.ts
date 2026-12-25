@@ -23,8 +23,8 @@ if (!inTauri) {
   const missing = /fehlt/.test(globalThis.location?.href ?? "");
   let boot: Bootstrap = structuredClone(mockBootstrap);
   if (missing) boot.hotkeyFailures = ["captureWindow"];
-  // „bereit“: Druck-Taste schon übernommen — alles erledigt.
-  if (/bereit/.test(globalThis.location?.href ?? "")) boot = { ...boot, snippingKeyEnabled: false, settings: { ...boot.settings, tookSnippingKey: true } };
+  // „bereit“: Druck-Taste schon übernommen, Symbol fest in der Taskleiste — alles erledigt.
+  if (/bereit/.test(globalThis.location?.href ?? "")) boot = { ...boot, snippingKeyEnabled: false, trayIconPinned: true, settings: { ...boot.settings, tookSnippingKey: true } };
   const labels = (s: Settings) => {
     const out: Bootstrap["hotkeyLabels"] = {};
     for (const [a, c] of Object.entries(s.hotkeys)) if (c) out[a as HotkeyAction] = label(c);

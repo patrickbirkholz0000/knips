@@ -71,16 +71,35 @@ pub fn install(app: &AppHandle) -> anyhow::Result<()> {
         .build(app)?;
     *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
     // Hell/Dunkel der Taskleiste und die Skalierung können sich jederzeit ändern; ein Blick alle 3 s genügt
-    // (ein Registry-Wert, eine Monitor-Abfrage).
+    // (ein Registry-Wert, eine Monitor-Abfrage). Ob das Symbol noch da ist, fragt Knips in der ersten Minute genauso oft,
+    // danach alle 30 s.
     let handle = app.clone();
-    let watcher = std::thread::Builder::new().name("knips-tray".into()).spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(3));
-        update_icon(&handle);
+    let watcher = std::thread::Builder::new().name("knips-tray".into()).spawn(move || {
+        let mut tries = 0;
+        for round in 1u32.. {
+            std::thread::sleep(Duration::from_secs(3));
+            update_icon(&handle);
+            if round <= 20 || round % 10 == 0 {
+                restore(&mut tries);
+            }
+        }
     });
     if let Err(err) = watcher {
         log::warn!("Taskleisten-Symbol folgt Hell/Dunkel nicht: {err}");
     }
     Ok(())
+}
+
+/// Direkt nach dem Anmelden ist der Explorer manchmal zu beschäftigt, um das Symbol anzunehmen. Dann liefe Knips unsichtbar,
+/// deshalb meldet es das Symbol neu an. Nach zehn vergeblichen Versuchen hintereinander ist Schluss.
+fn restore(tries: &mut u32) {
+    if !knips_platform::shell::tray_icon_lost() {
+        *tries = 0;
+    } else if *tries < 10 {
+        *tries += 1;
+        log::warn!("Symbol fehlt in der Taskleiste, neu angemeldet (Versuch {tries})");
+        knips_platform::shell::readd_tray_icon();
+    }
 }
 
 fn tray(app: &AppHandle) -> Option<TrayIcon> {

@@ -86,7 +86,6 @@ fn run(args: Vec<String>) {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_deep_link::init())
         // Ohne Rechte für die Fenster: Suchen und Installieren steuert `update.rs`.
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -186,6 +185,7 @@ fn run(args: Vec<String>) {
         // Menüleisten-App: ohne offene Fenster weiterlaufen; nur „Beenden“ beendet.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
         RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => app::on_window_destroyed(&label),
+        RunEvent::WindowEvent { label, event: WindowEvent::Focused(true), .. } if label == "settings" => app::settings_focused(),
         // „Beenden“, aber auch Abmelden und Herunterfahren (tao meldet `WM_ENDSESSION` so).
         RunEvent::Exit => quit::last_moment(),
         _ => {}

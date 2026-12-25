@@ -77,6 +77,8 @@ pub struct Bootstrap {
     /// Hinweis je Kürzel, das eine Taste zum Tippen allein belegt (`hotkeys::typing_note`).
     pub hotkey_notes: BTreeMap<HotkeyAction, String>,
     pub snipping_key_enabled: bool,
+    /// Symbol fest in der Taskleiste (`true`) oder hinter dem Pfeil (`false`); `null` = nicht festzustellen.
+    pub tray_icon_pinned: Option<bool>,
     pub paths: BootPaths,
     pub platform: &'static str,
     pub version: String,
@@ -112,6 +114,7 @@ impl Knips {
             hotkey_failures: self.hotkey_failures.lock().clone(),
             hotkey_notes,
             snipping_key_enabled: knips_platform::hotkeys::snipping_key_enabled(),
+            tray_icon_pinned: knips_platform::shell::tray_icon_pinned(),
             paths: BootPaths {
                 items_dir: paths::items_dir().to_string_lossy().into_owned(),
                 save_folder: self.settings.save_folder().to_string_lossy().into_owned(),
@@ -318,23 +321,30 @@ pub fn setup(app: &AppHandle) -> anyhow::Result<()> {
     }
 
     // Erster Start einer installierten App: mit Windows starten.
-    let s = settings.get();
-    if !s.did_first_launch {
-        let installed = std::env::current_exe().map(|p| !p.to_string_lossy().contains("\\target\\")).unwrap_or(false);
+    let first_launch = !settings.get().did_first_launch;
+    let installed = crate::commands::autostart_entry().is_some();
+    if first_launch {
         settings.update(|s| {
             s.did_first_launch = true;
-            s.launch_at_login = installed && knips_platform::IS_REAL;
+            s.launch_at_login = installed;
         });
     }
-    crate::commands::sync_autostart(app);
+    crate::commands::start_autostart();
 
     // Wie macOS-Kürzel-Übernahme: einmal nachfragen, ob Knips die Druck-Taste bekommen darf.
-    // Danach (nie gleichzeitig) die Frage zur Nutzungsstatistik.
+    // Danach (nie gleichzeitig) die Frage zur Nutzungsstatistik. Beim ersten Start zuletzt die Startseite: Windows 11 versteckt
+    // neue Symbole hinter dem Pfeil der Taskleiste, sonst wäre von Knips jetzt nichts zu sehen.
     let app2 = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(800));
         hotkeys::offer_takeover(&app2);
         crate::telemetry::maybe_ask(&app2);
+        if first_launch && installed {
+            while wm::get(&app2, crate::telemetry::CONSENT_LABEL).is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            crate::commands::present_settings(&app2, Some("start".into()));
+        }
     });
     crate::quit::watch_session();
     knips_platform::session::watch_screens(|| {
@@ -370,8 +380,16 @@ fn screens_changed() {
 /// Argument mit dem Schema aus `tauri.conf.json`) und meldet sie an `on_open_url` → `handle_url`. Das ist
 /// der einzige Weg — `single-instance` läuft deshalb ohne sein Feature `deep-link`, sonst liefe jeder
 /// Link zweimal (Menü auf und gleich wieder zu, zwei Pins, zwei Aufnahmen).
+///
+/// Ohne Argumente hat jemand Knips noch einmal geöffnet, meist weil das Symbol hinter dem Pfeil der Taskleiste steckt: Dann
+/// kommen die Einstellungen, wie auf dem Mac.
 pub fn second_instance(app: &AppHandle, argv: &[String]) {
     use tauri_plugin_deep_link::DeepLinkExt;
+    if argv.len() <= 1 {
+        let app = app.clone();
+        std::thread::spawn(move || crate::commands::show_settings(&app, None));
+        return;
+    }
     // Solange dieser Aufruf läuft, wartet der zweite Start noch: Nur jetzt lässt sich sein Auslöser bestimmen.
     let sender = if argv.iter().any(|a| a.starts_with("knips://")) { knips_platform::system::second_start_sender() } else { None };
     knips().links.with_sender(sender, || app.deep_link().handle_cli_arguments(argv.iter()));
@@ -475,6 +493,12 @@ pub fn on_window_destroyed(label: &str) {
     if label == "settings" {
         knips_platform::hotkeys::cancel_record();
     }
+}
+
+/// Die Einstellungen kommen nach vorn: Autostart, Druck-Taste und Taskleiste kann inzwischen jemand bei Windows umgestellt haben.
+pub fn settings_focused() {
+    crate::commands::adopt_autostart();
+    knips().broadcast_bootstrap();
 }
 
 #[allow(dead_code)]

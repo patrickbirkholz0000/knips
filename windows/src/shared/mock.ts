@@ -70,6 +70,7 @@ export const mockBootstrap: Bootstrap = {
   hotkeyFailures: [],
   hotkeyNotes: {},
   snippingKeyEnabled: true,
+  trayIconPinned: false,
   paths: {
     itemsDir: "C:\\Users\\Nutzer\\AppData\\Local\\de.birkgroup.knips\\items",
     saveFolder: "C:\\Users\\Nutzer\\Pictures\\Knips",

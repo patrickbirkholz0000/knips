@@ -5,6 +5,8 @@
 ; - Druck-Taste immer an Windows zurueckgeben, wenn Knips sie uebernommen hat. Knips vermerkt das in
 ;   HKCU\Software\Knips (PrintScreenKeyTaken = 1, PrintScreenKeyOriginal = Wert davor; fehlt er, gab
 ;   es keinen) - siehe set_snipping_key in crates/platform/src/win/hotkeys.rs.
+; - Den Schalter, den Windows neben dem Autostart fuehrt (Task-Manager), mit entfernen. Den Eintrag selbst
+;   loescht Tauri.
 ; - Mit "App-Daten loeschen" zusaetzlich zu dem, was Tauri entfernt ($APPDATA\de.birkgroup.knips und
 ;   $LOCALAPPDATA\de.birkgroup.knips: Originale, Einstellungen, WebView2, Logs): die Ablageorte bis
 ;   Version 1.0.0 ($LOCALAPPDATA\Knips\items, $APPDATA\Knips) und die Zwischendateien in $TEMP\Knips.
@@ -39,6 +41,7 @@
     ${EndIf}
     ClearErrors
     DeleteRegKey HKCU "Software\Knips"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Knips"
   ${EndIf}
 
   ${If} $DeleteAppDataCheckboxState = 1

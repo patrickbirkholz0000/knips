@@ -1,7 +1,8 @@
 // Bereit-Check (Einstellungen → Start, Status unten in der Seitenleiste) aus vorhandenen Daten:
 // Kürzel registriert (`hotkeyFailures`), Druck-Taste (`snippingKeyEnabled`), Video (`mediaAvailable`),
-// Ablageordner erreichbar (`save_folder_ok`), Mikrofon (nur Hinweis — Windows meldet die Freigabe für
-// Desktop-Apps nicht zuverlässig). „missing“ zählt als offener Schritt, „optional“ nicht.
+// Ablageordner erreichbar (`save_folder_ok`), dazu als Hinweis das Symbol in der Taskleiste (`trayIconPinned`)
+// und das Mikrofon (Windows meldet die Freigabe für Desktop-Apps nicht zuverlässig). „missing“ zählt als offener
+// Schritt, „optional“ nicht.
 import { api } from "../shared/ipc";
 import type { Bootstrap } from "../shared/types";
 import type { ReadyState } from "../shared/ui";
@@ -14,7 +15,7 @@ export interface ReadyAction {
 }
 
 export interface ReadyCheck {
-  id: "capture" | "hotkeys" | "printKey" | "folder" | "microphone";
+  id: "capture" | "hotkeys" | "printKey" | "tray" | "folder" | "microphone";
   state: ReadyState;
   title: string;
   detail: string;
@@ -90,6 +91,19 @@ export function readiness(boot: Bootstrap, folderOk: boolean | null, go: (pane: 
           },
     );
   }
+
+  // Windows 11 legt neue Symbole hinter den Pfeil. Das kann nur ändern, wem der Rechner gehört.
+  checks.push({
+    id: "tray",
+    state: boot.trayIconPinned ? "ok" : "optional",
+    title: "Symbol in der Taskleiste",
+    detail: boot.trayIconPinned
+      ? "Ein Klick darauf öffnet das Menü."
+      : boot.trayIconPinned === false
+        ? "Ein Klick darauf öffnet das Menü. Windows versteckt es noch hinter dem Pfeil."
+        : "Ein Klick darauf öffnet das Menü. Fehlt es, steckt es hinter dem Pfeil.",
+    actions: boot.trayIconPinned ? [] : [{ label: "Immer zeigen …", run: () => void api.openUrl("ms-settings:taskbar") }],
+  });
 
   const folder = boot.paths.saveFolder;
   checks.push(

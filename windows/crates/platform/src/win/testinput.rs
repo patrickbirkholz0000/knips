@@ -14,6 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, MOUSE_EVENT_FLAGS,
     VK_SHIFT,
 };
+use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIM_DELETE, NOTIFYICONDATAW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, PostMessageW, PostQuitMessage, WINDOW_EX_STYLE,
     RegisterClassExW, SetCursorPos, SetWindowPos, HWND_TOPMOST, MA_NOACTIVATE, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW,
@@ -57,6 +58,33 @@ pub fn drag(from: (i32, i32), to: (i32, i32), shift: bool) {
     }
 }
 
+/// Ziehen wie von Hand in ein anderes Fenster: ein kleines Stück, bis es losgeht, dann hinüber und dort loslassen.
+pub fn drag_across(from: (i32, i32), to: (i32, i32)) {
+    move_to(from.0, from.1);
+    std::thread::sleep(Duration::from_millis(150));
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    let start = (from.0 + 24, from.1);
+    for i in 1..=6 {
+        std::thread::sleep(Duration::from_millis(40));
+        move_to(from.0 + 4 * i, from.1);
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    for i in 1..=20 {
+        std::thread::sleep(Duration::from_millis(30));
+        move_to(start.0 + (to.0 - start.0) * i / 20, start.1 + (to.1 - start.1) * i / 20);
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    mouse(MOUSEEVENTF_LEFTUP);
+}
+
+/// Schließt ein Fenster eines anderen Programms, wie über sein Kreuz.
+pub fn close_window(hwnd: isize) {
+    // SAFETY: Ein Fenster, das es nicht mehr gibt, ergibt nur einen Fehler.
+    unsafe {
+        let _ = PostMessageW(Some(HWND(hwnd as *mut std::ffi::c_void)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
 pub fn click(x: i32, y: i32) {
     move_to(x, y);
     std::thread::sleep(Duration::from_millis(80));
@@ -73,6 +101,14 @@ pub fn key(vk: u32, mods: u32) {
 /// Taste nur drücken (`down`) oder nur loslassen. Mehrmals drücken ohne Loslassen = gehaltene Taste.
 pub fn hold(vk: u32, down: bool) {
     crate::win::hotkeys::press(vk as u16, down);
+}
+
+/// Nimmt das Symbol aus dem Infobereich, als hätte Windows es nie angenommen. `false`: Es gab keines.
+pub fn drop_tray_icon() -> bool {
+    let Some((window, id)) = crate::win::shell::tray_icon() else { return false };
+    let icon = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: window, uID: id, ..Default::default() };
+    // SAFETY: `icon` lebt über den Aufruf.
+    unsafe { Shell_NotifyIconW(NIM_DELETE, &icon).as_bool() }
 }
 
 // ---------------------------------------------------------------- Testfläche

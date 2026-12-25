@@ -20,7 +20,7 @@ mod mock;
 #[cfg(not(windows))]
 use mock as imp;
 
-pub use imp::{capture, clipboard, hotkeys, images, media, monitors, ocr, overlay, session, shell, sound, system};
+pub use imp::{autostart, capture, clipboard, hotkeys, images, media, monitors, ocr, overlay, session, shell, sound, system};
 /// Testbild, simulierte Eingaben, Bildschirm-Umbau und Messungen: unter Windows nur mit Feature `dev` (Selbsttests).
 #[cfg(any(feature = "dev", not(windows)))]
 pub use imp::{sample, testdisplay, testinput, testusage};

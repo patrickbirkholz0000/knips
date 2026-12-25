@@ -248,6 +248,8 @@ export interface Bootstrap {
   hotkeyNotes: Partial<Record<HotkeyAction, string>>;
   /** Windows 11: „Druck-Taste öffnet Bildschirmausschnitt“ ist an. */
   snippingKeyEnabled: boolean;
+  /** Symbol fest in der Taskleiste (true) oder hinter dem Pfeil (false); null = nicht festzustellen (Windows 10). */
+  trayIconPinned: boolean | null;
   paths: {
     /** Originale, Bearbeitungsstand, Vorschaubilder: <itemsDir>\<id>\{original.png|original.mp4, document.json, thumb.png} */
     itemsDir: string;

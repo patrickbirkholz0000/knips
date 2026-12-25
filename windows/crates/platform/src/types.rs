@@ -71,6 +71,16 @@ pub struct Usage {
     pub web_processes: u32,
 }
 
+/// Startet Knips mit Windows?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Autostart {
+    /// Nicht eingetragen.
+    Missing,
+    On,
+    /// Eingetragen, aber im Task-Manager oder in den Windows-Einstellungen abgeschaltet.
+    SwitchedOff,
+}
+
 /// Eingefrorener Bildschirm: Standbild eines Monitors in voller Auflösung, eigene Fenster ausgeschlossen.
 #[derive(Clone, Debug)]
 pub struct Frozen {

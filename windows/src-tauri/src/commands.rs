@@ -11,6 +11,7 @@ use knips_core::links::CaptureSource;
 use knips_core::model::{CaptureItem, CaptureKind, Finding, Id, ImageDocument, ImageFormat, RedactStyle, SensitiveKind, TextLine, TrackPoint, VideoDocument, VideoRedaction};
 use knips_core::settings::{EditorPrefs, HotkeyAction, Settings};
 use knips_core::RgbaImage;
+use knips_platform::{autostart, Autostart};
 use serde_json::Value;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -78,7 +79,7 @@ pub fn set_settings(window: WebviewWindow, patch: Value) -> Res<Settings> {
         k.cards.reschedule_all();
     }
     if before.launch_at_login != after.launch_at_login {
-        sync_autostart(&k.app);
+        set_autostart(after.launch_at_login);
     }
     if before.hide_from_screen_sharing != after.hide_from_screen_sharing {
         crate::wm::apply_capture_policy_all(&k.app);
@@ -88,7 +89,7 @@ pub fn set_settings(window: WebviewWindow, patch: Value) -> Res<Settings> {
         std::thread::spawn(|| knips().store.place_kept());
     }
     k.broadcast_bootstrap();
-    Ok(after)
+    Ok(k.settings.get())
 }
 
 #[tauri::command]
@@ -109,18 +110,43 @@ pub fn set_editor_prefs(patch: Value) -> Res<()> {
     Ok(())
 }
 
-/// Mit Windows starten (nur in der echten App).
-pub fn sync_autostart(app: &AppHandle) {
-    if !knips_platform::IS_REAL || crate::paths::test_root().is_some() {
-        return;
+/// Eintrag für den Start mit Windows. Nur für die installierte App, nicht in Selbsttests und aus dem Build-Ordner.
+pub fn autostart_entry() -> Option<autostart::Entry> {
+    let exe = std::env::current_exe().ok()?;
+    let installed = knips_platform::IS_REAL && crate::paths::test_root().is_none() && !exe.to_string_lossy().contains("\\target\\");
+    installed.then(|| autostart::Entry::new("Knips", &exe))
+}
+
+/// Beim Start von Knips: Fehlt der Eintrag (erster Start, neu installiert), kommt er dazu. Sonst gilt, was bei Windows
+/// eingestellt ist, auch wenn jemand den Autostart im Task-Manager abgeschaltet hat.
+pub fn start_autostart() {
+    let Some(entry) = autostart_entry() else { return };
+    let add = entry.state() == Autostart::Missing && knips().settings.get().launch_at_login;
+    let result = if add { entry.add() } else { entry.repair() };
+    if let Err(err) = result {
+        log::warn!("Start mit Windows: {err:#}");
     }
-    use tauri_plugin_autostart::ManagerExt;
-    let want = knips().settings.get().launch_at_login;
-    let launcher = app.autolaunch();
-    let result = if want { launcher.enable() } else { launcher.disable() };
-    if let Err(e) = result {
-        log::error!("Autostart umschalten fehlgeschlagen: {e}");
+    adopt_autostart();
+}
+
+/// Übernimmt in die Einstellungen, was bei Windows eingestellt ist.
+pub fn adopt_autostart() {
+    let Some(entry) = autostart_entry() else { return };
+    let on = entry.state() == Autostart::On;
+    let settings = &knips().settings;
+    if settings.get().launch_at_login != on {
+        settings.update(|s| s.launch_at_login = on);
     }
+}
+
+/// Umgeschaltet in den Einstellungen von Knips.
+fn set_autostart(on: bool) {
+    let Some(entry) = autostart_entry() else { return };
+    let result = if on { entry.enable() } else { entry.remove() };
+    if let Err(err) = result {
+        knips().alert("Start mit Windows nicht geändert", &format!("{err:#}"));
+    }
+    adopt_autostart();
 }
 
 // ------------------------------------------------------------------ Kürzel
@@ -395,6 +421,11 @@ pub const SETTINGS_PANES: [&str; 9] = ["start", "general", "shortcuts", "recordi
 
 pub fn show_settings(app: &AppHandle, pane: Option<String>) {
     count("settings_open");
+    present_settings(app, pane);
+}
+
+/// Wie `show_settings`, zählt aber nicht mit: Beim ersten Start öffnet Knips das Fenster von selbst.
+pub fn present_settings(app: &AppHandle, pane: Option<String>) {
     let pane = pane.filter(|p| SETTINGS_PANES.contains(&p.as_str()));
     let route = match &pane {
         Some(p) => format!("settings/{p}"),

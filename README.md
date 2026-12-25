@@ -135,7 +135,9 @@ der Installer sie von Microsoft nach. Drei Wege, alle mit demselben Installer:
 Danach:
 
 - Knips liegt im Infobereich der Taskleiste und startet ab dann mit Windows (abschaltbar unter
-  Einstellungen → Allgemein → „Mit Windows starten“).
+  Einstellungen → Allgemein → „Mit Windows starten“ oder im Task-Manager).
+- Windows 11 versteckt neue Symbole hinter dem Pfeil in der Taskleiste. Damit das von Knips immer zu sehen ist:
+  Einstellungen → Start → „Immer zeigen …“. Die Einstellungen öffnen sich auch, wenn du Knips noch einmal startest.
 - Unter Windows 11 öffnet die Druck-Taste den Bildschirmausschnitt. Knips fragt beim ersten Start, ob es
   die Taste übernehmen darf. Zurückgeben lässt sie sich unter Einstellungen → Tastaturkürzel.
 - **Updates:** Knips sucht einmal am Tag nach einer neuen Version und lädt sie im Hintergrund. Installiert wird

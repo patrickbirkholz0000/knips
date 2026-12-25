@@ -4,26 +4,29 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 
 use anyhow::{bail, Result};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, KEYEVENTF_KEYUP, VK_MENU,
 };
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+};
 use windows::Win32::UI::Shell::{
-    ILCreateFromPathW, ILFree, SHFileOperationW, SHOpenFolderAndSelectItems, SHQueryRecycleBinW, ShellExecuteW, FOF_ALLOWUNDO,
-    FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW, SHQUERYRBINFO,
+    ILCreateFromPathW, ILFree, SHFileOperationW, SHOpenFolderAndSelectItems, SHQueryRecycleBinW, ShellExecuteW, Shell_NotifyIconGetRect,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, NOTIFYICONIDENTIFIER, SHFILEOPSTRUCTW,
+    SHQUERYRBINFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-    IsWindow, SetForegroundWindow, ShowWindow, ASFW_ANY, MB_OK, SW_RESTORE, SW_SHOWNORMAL,
+    AllowSetForegroundWindow, BringWindowToTop, FindWindowExW, FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow,
+    IsIconic, IsWindow, PostMessageW, RegisterWindowMessageW, SetForegroundWindow, ShowWindow, ASFW_ANY, MB_OK, SW_RESTORE, SW_SHOWNORMAL,
 };
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Threading::AttachThreadInput;
 
-use super::util::{hwnd, init_com, wide, wide_path};
+use super::util::{from_wide, hwnd, init_com, wide, wide_path};
 
 fn shell_execute(file: &[u16]) -> Result<()> {
     shell_execute_verb(w!("open"), file)
@@ -97,6 +100,80 @@ fn hkcu_dword(key: &str, value: &str) -> Option<u32> {
 /// (Windows 10 vor 1903), ist sie dunkel.
 pub fn taskbar_light() -> bool {
     hkcu_dword("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme") == Some(1)
+}
+
+/// Das verborgene Fenster, an dem das Symbol von Knips hängt, und dessen Nummer. Beides vergibt das Paket `tray-icon`, das
+/// seine Symbole ab 1 zählt.
+pub(super) fn tray_icon() -> Option<(HWND, u32)> {
+    let mut previous = None;
+    // SAFETY: Aufzählung über Fensterklasse und Vorgänger, `pid` lebt über den Aufruf.
+    unsafe {
+        while let Ok(window) = FindWindowExW(None, previous, w!("tray_icon_app"), None) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(window, Some(&mut pid));
+            if pid == GetCurrentProcessId() {
+                return Some((window, 1));
+            }
+            previous = Some(window);
+        }
+    }
+    None
+}
+
+/// Fehlt das Symbol, obwohl die Taskleiste da ist und antwortet?
+pub fn tray_icon_lost() -> bool {
+    let Some((window, id)) = tray_icon() else { return false };
+    let icon = NOTIFYICONIDENTIFIER { cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: window, uID: id, ..Default::default() };
+    // SAFETY: `icon` lebt über den Aufruf, die Fensterklasse ist ein statischer String.
+    unsafe {
+        FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|taskbar| !IsHungAppWindow(taskbar).as_bool() && Shell_NotifyIconGetRect(&icon).is_err())
+    }
+}
+
+/// Meldet das Symbol noch einmal an. Dafür bekommt es dieselbe Nachricht wie nach einem Neustart des Explorers.
+pub fn readd_tray_icon() {
+    let Some((window, _)) = tray_icon() else { return };
+    // SAFETY: eigenes Fenster, die Nachricht trägt keine Daten.
+    unsafe {
+        let _ = PostMessageW(Some(window), RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Liegt das Symbol fest in der Taskleiste (`true`) oder hinter dem Pfeil (`false`)? Windows 11 führt das je Programm; `None`, wenn es
+/// dort nicht steht (Windows 10, oder das Symbol war noch nie zu sehen).
+pub fn tray_icon_pinned() -> Option<bool> {
+    let exe = std::env::current_exe().ok()?.to_string_lossy().to_lowercase();
+    let mut icons = HKEY::default();
+    let mut pinned = None;
+    // SAFETY: Puffer und Längen passen zusammen, der Schlüssel wird geschlossen.
+    unsafe {
+        RegOpenKeyExW(HKEY_CURRENT_USER, w!("Control Panel\\NotifyIconSettings"), None, KEY_READ, &mut icons).ok().ok()?;
+        for index in 0.. {
+            let mut name = [0u16; 256];
+            let mut len = name.len() as u32;
+            if RegEnumKeyExW(icons, index, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None).is_err() {
+                break;
+            }
+            let mut path = [0u16; 1024];
+            let mut size = std::mem::size_of_val(&path) as u32;
+            let read = RegGetValueW(icons, PCWSTR(name.as_ptr()), w!("ExecutablePath"), RRF_RT_REG_SZ, None, Some(path.as_mut_ptr() as *mut _), Some(&mut size));
+            // Unter „Programme“ und „Windows“ steht statt des Ordners seine Kennung: {6D809377-…}\Knips\knips.exe.
+            let path = from_wide(&path).to_lowercase();
+            let ours = match path.strip_prefix('{').and_then(|p| p.split_once('}')) {
+                Some((_, rest)) => exe.ends_with(rest),
+                None => exe == path,
+            };
+            if read.is_err() || !ours {
+                continue;
+            }
+            let mut promoted = 0u32;
+            let mut size = 4u32;
+            let read = RegGetValueW(icons, PCWSTR(name.as_ptr()), w!("IsPromoted"), RRF_RT_REG_DWORD, None, Some(&mut promoted as *mut u32 as *mut _), Some(&mut size));
+            pinned = Some(pinned == Some(true) || (read.is_ok() && promoted == 1));
+        }
+        let _ = RegCloseKey(icons);
+    }
+    pinned
 }
 
 /// Landet `path` beim Löschen im Papierkorb? Nein auf Netzlaufwerken, Wechseldatenträgern (USB-Sticks,

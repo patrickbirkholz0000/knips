@@ -695,14 +695,72 @@ fn storage(out: &Path) -> Result<()> {
             before.is_none() && taken.is_some() && again == taken && after.is_none(),
             format!("vorher {before:?}, übernommen {taken:?}, nochmal {again:?}, zurück {after:?}"),
         );
+        for (name, ok, detail) in autostart_entries()? {
+            check(name, ok, detail);
+        }
     } else {
-        println!("   (Druck-Tasten-Vermerk nur in der CI)");
+        println!("   (Druck-Tasten-Vermerk und Autostart nur in der CI)");
     }
 
     if !failures.is_empty() {
         bail!("{}", failures.join(", "));
     }
     Ok(())
+}
+
+/// Start mit Windows (echte Registry unter eigenem Namen, nur in der CI mit Administratorrechten): Was im Task-Manager
+/// abgeschaltet ist, bleibt es; Einträge von 1.0.2 (ohne Anführungszeichen, für alle Benutzer) kommen in Ordnung.
+fn autostart_entries() -> Result<Vec<(&'static str, bool, String)>> {
+    use knips_platform::{autostart::Entry, Autostart};
+    const NAME: &str = "Knips-Selbsttest";
+    let run = |root: &str| format!(r"{root}\Software\Microsoft\Windows\CurrentVersion\Run");
+    let approved = |root: &str| format!(r"{root}\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
+    let reg = |args: &[&str]| std::process::Command::new("reg").args(args).output();
+    let command = |root: &str| -> Result<Option<String>> {
+        let found = String::from_utf8_lossy(&reg(&["query", &run(root), "/v", NAME])?.stdout).into_owned();
+        Ok(found.split_once("REG_SZ").map(|(_, value)| value.trim().to_string()))
+    };
+    let exe = Path::new(r"C:\Users\Max Muster\AppData\Local\Knips\knips.exe");
+    let quoted = Some(format!("\"{}\"", exe.display()));
+    let entry = Entry::new(NAME, exe);
+    let mut results = vec![];
+
+    let before = entry.state();
+    entry.add()?;
+    results.push(("Autostart: eingetragen, Pfad in Anführungszeichen", before == Autostart::Missing && entry.state() == Autostart::On && command("HKCU")? == quoted, format!("{before:?}, {:?}", command("HKCU")?)));
+
+    // So schaltet der Task-Manager ab: erstes Byte 3, dahinter die Uhrzeit.
+    reg(&["add", &approved("HKCU"), "/v", NAME, "/t", "REG_BINARY", "/d", "0300000090B4A7D1C27DD901", "/f"])?;
+    let off = entry.state();
+    entry.add()?;
+    entry.repair()?;
+    results.push(("Autostart: im Task-Manager abgeschaltet bleibt abgeschaltet", off == Autostart::SwitchedOff && entry.state() == off, format!("{off:?}, danach {:?}", entry.state())));
+    entry.enable()?;
+    results.push(("Autostart: in Knips wieder eingeschaltet", entry.state() == Autostart::On, format!("{:?}", entry.state())));
+
+    // Bis 1.0.2: ohne Anführungszeichen, als Administrator für alle Benutzer.
+    let old = format!("{} ", exe.display());
+    reg(&["add", &run("HKCU"), "/v", NAME, "/t", "REG_SZ", "/d", &old, "/f"])?;
+    entry.repair()?;
+    results.push(("Autostart: alter Eintrag bekommt Anführungszeichen", command("HKCU")? == quoted, format!("{:?}", command("HKCU")?)));
+    entry.remove()?;
+    reg(&["add", &run("HKLM"), "/v", NAME, "/t", "REG_SZ", "/d", &old, "/f"])?;
+    let everyone = entry.state();
+    entry.repair()?;
+    results.push((
+        "Autostart: Eintrag für alle Benutzer wird einer für diesen",
+        everyone == Autostart::On && command("HKLM")?.is_none() && command("HKCU")? == quoted,
+        format!("{everyone:?}, HKLM {:?}, HKCU {:?}", command("HKLM")?, command("HKCU")?),
+    ));
+    // Knips eines anderen Benutzers geht uns nichts an.
+    entry.remove()?;
+    reg(&["add", &run("HKLM"), "/v", NAME, "/t", "REG_SZ", "/d", r"C:\Users\Eva\AppData\Local\Knips\knips.exe", "/f"])?;
+    let others = entry.state();
+    entry.repair()?;
+    entry.remove()?;
+    results.push(("Autostart: Eintrag eines anderen Benutzers bleibt unberührt", others == Autostart::Missing && command("HKLM")?.is_some() && command("HKCU")?.is_none(), format!("{others:?}")));
+    reg(&["delete", &run("HKLM"), "/v", NAME, "/f"])?;
+    Ok(results)
 }
 
 // ------------------------------------------------------------------ selection
@@ -2412,12 +2470,20 @@ fn links_steps(
     let resolved = wait_resolved(&second);
     let seen = take();
     check("… und Esc verwirft sie", resolved && seen.is_empty(), &seen);
-    // Kein Link oder nicht als einziges Argument: nichts (wie das Deep-Link-Plugin es verlangt).
-    crate::app::second_instance(app, &[exe.clone()]);
+    // Ein Link, aber nicht als einziges Argument: nichts (wie das Deep-Link-Plugin es verlangt).
+    let settings = || app.get_webview_window("settings");
     crate::app::second_instance(app, &[exe.clone(), "--flag".into(), "knips://pin".into()]);
     crate::app::second_instance(app, &[exe.clone(), "https://example.com/knips://pin".into()]);
     let seen = take();
-    check("zweiter Start ohne knips://-Link als einziges Argument tut nichts", seen.is_empty() && k.links.pending().is_none(), &seen);
+    check("zweiter Start mit etwas anderem als einem knips://-Link tut nichts", seen.is_empty() && k.links.pending().is_none() && settings().is_none(), &seen);
+    // Noch einmal geöffnet, ganz ohne Argumente: die Einstellungen, wie auf dem Mac.
+    crate::app::second_instance(app, &[exe]);
+    let opened = eventually(10, || settings().is_some_and(|w| w.is_visible().unwrap_or(false)));
+    let seen = take();
+    check("noch einmal geöffnet: die Einstellungen kommen", opened && seen.is_empty() && k.links.pending().is_none(), &seen);
+    if let Some(w) = settings() {
+        w.destroy()?;
+    }
     // Erster Start mit knips://pin (Kindprozess): Das Plugin meldet das Argument beim Start ungehört,
     // `app::first_start` führt es aus — zusammen genau einmal.
     let once = start_link_child(out)?;

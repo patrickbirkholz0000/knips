@@ -554,6 +554,19 @@ pub mod shell {
         false
     }
 
+    /// Fehlt das Symbol, obwohl die Taskleiste da ist und antwortet?
+    pub fn tray_icon_lost() -> bool {
+        false
+    }
+
+    /// Meldet das Symbol noch einmal an.
+    pub fn readd_tray_icon() {}
+
+    /// Liegt das Symbol fest in der Taskleiste oder hinter dem Pfeil? `None`: nicht festzustellen.
+    pub fn tray_icon_pinned() -> Option<bool> {
+        None
+    }
+
     /// Landet `path` beim Löschen im Papierkorb? Nein auf Netzlaufwerken, Wechseldatenträgern,
     /// Laufwerken ohne Papierkorb und bei „Dateien sofort löschen“ — dann fragt die App vorher.
     pub fn can_trash(path: &Path) -> bool {
@@ -869,6 +882,14 @@ pub mod testinput {
     pub fn drag(from: (i32, i32), to: (i32, i32), shift: bool) {
         let _ = (from, to, shift);
     }
+    /// Ziehen wie von Hand in ein anderes Fenster: ein kleines Stück, bis es losgeht, dann hinüber und dort loslassen.
+    pub fn drag_across(from: (i32, i32), to: (i32, i32)) {
+        let _ = (from, to);
+    }
+    /// Schließt ein Fenster eines anderen Programms, wie über sein Kreuz.
+    pub fn close_window(hwnd: isize) {
+        let _ = hwnd;
+    }
     pub fn click(x: i32, y: i32) {
         let _ = (x, y);
     }
@@ -879,6 +900,10 @@ pub mod testinput {
     /// Taste nur drücken (`down`) oder nur loslassen. Mehrmals drücken ohne Loslassen = gehaltene Taste.
     pub fn hold(vk: u32, down: bool) {
         let _ = (vk, down);
+    }
+    /// Nimmt das Symbol aus dem Infobereich, als hätte Windows es nie angenommen. `false`: Es gab keines.
+    pub fn drop_tray_icon() -> bool {
+        false
     }
 
     /// Farben der Balken der Testfläche (`show_pattern`), von links nach rechts.
@@ -1007,6 +1032,51 @@ pub mod session {
         /// Grund, den Windows gerade anzeigen würde.
         pub fn reason() -> Option<String> {
             None
+        }
+    }
+}
+
+pub mod autostart {
+    //! Start mit Windows. Maßgeblich ist, was bei Windows eingestellt ist.
+    use std::path::Path;
+
+    use anyhow::Result;
+
+    use crate::types::Autostart;
+
+    /// Eintrag, mit dem ein Programm mit Windows startet.
+    pub struct Entry;
+
+    impl Entry {
+        pub fn new(name: &str, exe: &Path) -> Self {
+            let _ = (name, exe);
+            Self
+        }
+
+        /// Was bei Windows eingestellt ist.
+        pub fn state(&self) -> Autostart {
+            Autostart::Missing
+        }
+
+        /// Trägt das Programm für diesen Benutzer ein. Ist der Autostart bei Windows abgeschaltet, bleibt er aus.
+        pub fn add(&self) -> Result<()> {
+            Ok(())
+        }
+
+        /// Einschalten, auch wenn er bei Windows abgeschaltet ist.
+        pub fn enable(&self) -> Result<()> {
+            Ok(())
+        }
+
+        /// Austragen, samt dem Eintrag für alle Benutzer.
+        pub fn remove(&self) -> Result<()> {
+            Ok(())
+        }
+
+        /// Bringt einen Eintrag früherer Fassungen in Ordnung: Pfad in Anführungszeichen, nur für diesen Benutzer.
+        /// Ein- oder ausgeschaltet bleibt er, wie er war.
+        pub fn repair(&self) -> Result<()> {
+            Ok(())
         }
     }
 }

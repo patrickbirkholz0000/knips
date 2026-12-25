@@ -1,9 +1,9 @@
 //! Selbsttests mit echter Maus und umgestelltem Bildschirm (Feature `dev`, nur auf Rechnern ohne Nutzer):
 //!
 //! - `cards`: Klicks auf die Karten nach einer Aufnahme. Fläche und Knöpfe tun genau das Ihre, auch in der zweiten
-//!   Spalte; fehlt die Datei, sagt Knips das.
+//!   Spalte; in den Explorer gezogen liegt dort eine Kopie; fehlt die Datei, sagt Knips das.
 //! - `screens`: Auflösung und Skalierung ändern sich, während Knips läuft. Karten, angepinnte Bilder, Auswahl, Scroll- und
-//!   Videoaufnahme und „Letzter Bereich“ kommen damit zurecht.
+//!   Videoaufnahme und „Letzter Bereich“ kommen damit zurecht. Ein verlorenes Symbol in der Taskleiste kommt wieder.
 
 use std::path::Path;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use knips_core::links::CaptureSource;
 use knips_core::model::CaptureItem;
 use knips_core::settings::HotkeyAction;
 use knips_core::{cards as grid, dpi, imageops, RgbaImage};
-use knips_platform::{capture, clipboard, media, monitors, overlay, sample, testdisplay, testinput, Monitor};
+use knips_platform::{capture, clipboard, media, monitors, overlay, sample, shell, testdisplay, testinput, Monitor};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::app::{knips, TEST_ALERTS};
@@ -50,10 +50,10 @@ pub(crate) fn inside(window: &WebviewWindow, work: IRect) -> bool {
     area(window).is_ok_and(|r| r.intersection(&work) == Some(r))
 }
 
-/// Klick mit der echten Maus auf die Stelle `at` (Anteile, 0…1) des Elements `selector`, sobald es ruhig steht (Karten
-/// rutschen nach). Vorher kurz daneben halten: Die durchsichtigen Teile des Kartenfensters lassen Klicks durch, bis die
+/// Stelle `at` (Anteile, 0…1) des Elements `selector` auf dem Bildschirm, sobald es ruhig steht (Karten rutschen nach). Die
+/// Maus steht danach dort und war kurz daneben: Die durchsichtigen Teile des Kartenfensters lassen Klicks durch, bis die
 /// Maus auf einer Karte steht.
-pub(crate) fn click_on(window: &WebviewWindow, selector: &str, at: (f64, f64)) -> Result<()> {
+fn hover_on(window: &WebviewWindow, selector: &str, at: (f64, f64)) -> Result<(i32, i32)> {
     let js = format!("(() => {{ const r = document.querySelector('{selector}').getBoundingClientRect(); return [r.x, r.y, r.width, r.height, devicePixelRatio].join(' ') }})()");
     let place = || Ok::<_, anyhow::Error>((probe(window, &js, Duration::from_secs(3))?, window.inner_position()?));
     let (mut text, mut origin) = place()?;
@@ -73,7 +73,13 @@ pub(crate) fn click_on(window: &WebviewWindow, selector: &str, at: (f64, f64)) -
     pause(150);
     testinput::move_to(px, py);
     pause(80);
-    testinput::click(px, py);
+    Ok((px, py))
+}
+
+/// Klick mit der echten Maus auf eine Stelle eines Elements (`hover_on`).
+pub(crate) fn click_on(window: &WebviewWindow, selector: &str, at: (f64, f64)) -> Result<()> {
+    let (x, y) = hover_on(window, selector, at)?;
+    testinput::click(x, y);
     pause(120);
     Ok(())
 }
@@ -167,6 +173,29 @@ pub fn cards(app: &AppHandle, out: &Path) -> Result<()> {
     let item = &items[2];
     click_on(&window, &card(item, ".card-corner.br"), (0.5, 0.5))?;
     check.ok("„Löschen“: Karte, Aufnahme und Datei weg", eventually(8, || k.store.item(item.id).is_none() && !file(item).exists()), format!("{:?}", alerts()));
+
+    // In ein anderes Programm ziehen, hier einen Ordner im Explorer.
+    println!("Ziehen:");
+    let item = items.get(4).context("zu wenige Karten")?;
+    let target = std::path::absolute(out.join("gezogen"))?;
+    std::fs::create_dir_all(&target)?;
+    let copy = target.join(file(item).file_name().context("Datei ohne Namen")?);
+    let _ = std::fs::remove_file(&copy);
+    shell::open_folder(&target)?;
+    let folder = || capture::windows().into_iter().find(|w| w.owner.eq_ignore_ascii_case("explorer.exe") && w.title.contains("gezogen"));
+    eventually(20, || folder().is_some());
+    pause(1500);
+    let explorer = folder().context("kein Explorer-Fenster")?;
+    let from = hover_on(&window, &card(item, ""), (0.5, 0.07))?;
+    testinput::drag_across(from, (explorer.rect.x + explorer.rect.width * 3 / 4, explorer.rect.y + explorer.rect.height * 3 / 5));
+    let landed = eventually(10, || std::fs::read(&copy).is_ok_and(|copy| std::fs::read(file(item)).is_ok_and(|original| copy == original)));
+    check.ok("In einen Ordner gezogen: dort liegt eine Kopie, das Original bleibt", landed && editors() == 0, format!("{:?} aus {from:?}, da {}", explorer.rect, copy.exists()));
+    testinput::close_window(explorer.hwnd);
+    eventually(5, || folder().is_none());
+    click_on(&window, &card(item, ""), (0.5, 0.07))?;
+    let editor = opened(app, "editor-");
+    check.ok("Danach reagiert die Karte wieder auf Klicks", editor.is_some(), "");
+    editor.iter().for_each(|w| close(app, w));
 
     // Datei im Explorer gelöscht oder verschoben: sagen, statt so zu tun, als wäre etwas passiert.
     println!("Datei fehlt:");
@@ -263,6 +292,11 @@ pub fn screens(app: &AppHandle, out: &Path) -> Result<()> {
     let big = *all.iter().rev().find(|(w, h)| *w <= 1920 && *h <= 1200 && *w >= small.0 + 200 && *h >= small.1 + 100).context("keine große Auflösung")?;
     let _restore = Restore;
     let mut check = Checks::default();
+    // Das Symbol in der Taskleiste verschwindet, als hätte Windows es beim Anmelden nicht angenommen. Knips merkt das selbst,
+    // nachgesehen wird am Ende.
+    let had_icon = !shell::tray_icon_lost();
+    let lost = testinput::drop_tray_icon() && shell::tray_icon_lost();
+    println!("Symbol in der Taskleiste: vorher da {had_icon}, fest {:?}, entfernt {lost}", shell::tray_icon_pinned());
 
     println!("{}×{} → {}×{}:", big.0, big.1, small.0, small.1);
     switch(big)?;
@@ -327,6 +361,8 @@ pub fn screens(app: &AppHandle, out: &Path) -> Result<()> {
     recordings(&mut check, big, small)?;
     crisp_video(app, &mut check)?;
     scaled(app, &mut check, out)?;
+    println!("Symbol in der Taskleiste:");
+    check.ok("verschwunden: Knips meldet es wieder an", had_icon && lost && eventually(35, || !shell::tray_icon_lost()), format!("vorher da {had_icon}, entfernt {lost}, fehlt {}", shell::tray_icon_lost()));
     check.done()
 }
 

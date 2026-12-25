@@ -21,8 +21,8 @@ fn memory(process: HANDLE) -> f64 {
     if ok.as_bool() { m.PrivateUsage as f64 / 1048576.0 } else { 0.0 }
 }
 
-/// Alle Prozesse: Nummer, Elternprozess, Zahl der Threads.
-fn processes() -> Vec<(u32, u32, u32)> {
+/// Alle Prozesse: Nummer, Elternprozess, Zahl der Threads, ob er zu WebView2 gehört.
+fn processes() -> Vec<(u32, u32, u32, bool)> {
     let mut all = vec![];
     // SAFETY: Der Schnappschuss wird geschlossen, `entry` nennt seine Größe.
     unsafe {
@@ -30,7 +30,8 @@ fn processes() -> Vec<(u32, u32, u32)> {
         let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
         while more {
-            all.push((entry.th32ProcessID, entry.th32ParentProcessID, entry.cntThreads));
+            let name = String::from_utf16_lossy(&entry.szExeFile).to_lowercase();
+            all.push((entry.th32ProcessID, entry.th32ParentProcessID, entry.cntThreads, name.starts_with("msedgewebview2.exe")));
             more = Process32NextW(snapshot, &mut entry).is_ok();
         }
         let _ = CloseHandle(snapshot);
@@ -42,10 +43,11 @@ pub fn now() -> Usage {
     let all = processes();
     // SAFETY: reine Abfragen über den eigenen Prozess.
     let (me, own) = unsafe { (GetCurrentProcess(), GetCurrentProcessId()) };
-    // Kinder und Kindeskinder: die Prozesse von WebView2.
+    // Kinder und Kindeskinder, aber nur die von WebView2: Windows vergibt Nummern neu, auch fremde Prozesse nennen als Eltern manchmal
+    // unsere.
     let mut family = HashSet::from([own]);
     loop {
-        let more: Vec<u32> = all.iter().filter(|(id, parent, _)| family.contains(parent) && !family.contains(id)).map(|p| p.0).collect();
+        let more: Vec<u32> = all.iter().filter(|(id, parent, _, web)| *web && family.contains(parent) && !family.contains(id)).map(|p| p.0).collect();
         if more.is_empty() {
             break;
         }

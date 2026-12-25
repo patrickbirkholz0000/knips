@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use knips_platform::monitors;
-use tauri::{AppHandle, WindowEvent};
+use tauri::{AppHandle, WebviewWindow, WindowEvent};
 
 use crate::app::knips;
 use crate::wm;
@@ -32,19 +32,35 @@ fn height() -> f64 {
     if h > 50.0 { h } else { 520.0 }
 }
 
-/// Fokusverlust schließt das Panel.
+/// Fokusverlust schließt das Panel. WebView2 meldet ihn verspätet: Ist es inzwischen wieder offen, schlösse die Meldung von vorhin es
+/// gleich wieder. Deshalb zählt, welches Fenster wirklich vorn ist.
 pub fn install(app: &AppHandle) {
     if let Some(window) = wm::get(app, LABEL) {
         let w = window.clone();
         window.on_window_event(move |event| {
             if let WindowEvent::Focused(false) = event {
-                if w.is_visible().unwrap_or(false) {
-                    let _ = w.hide();
-                    CLOSED_AT.store(now_ms(), Ordering::Relaxed);
+                if !close_if_left(&w) {
+                    let w = w.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        close_if_left(&w);
+                    });
                 }
             }
         });
     }
+}
+
+/// Schließt das Panel, wenn ein anderes Fenster vorn ist. `false`: Es ist noch vorn.
+fn close_if_left(window: &WebviewWindow) -> bool {
+    if wm::hwnd(window).is_some_and(|h| h == knips_platform::shell::foreground()) {
+        return false;
+    }
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+        CLOSED_AT.store(now_ms(), Ordering::Relaxed);
+    }
+    true
 }
 
 pub fn is_open(app: &AppHandle) -> bool {

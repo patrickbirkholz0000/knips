@@ -3,7 +3,7 @@
 //! nächste Start tut. Danach liegt ein gewöhnliches Video in der Ablage, mit Bild und Ton bis kurz vor dem Ende.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -102,8 +102,9 @@ fn crash(out: &Path, path: &Path, moving: f64, still: f64) -> Result<(f64, Vec<(
 /// nach einem Stromausfall aus). Länge in Sekunden.
 fn remains(raw: &Path, to: &Path, share: f64, zeros: usize) -> Result<f64> {
     std::fs::copy(raw, to)?;
-    let mut f = File::options().append(true).open(to)?;
+    let mut f = File::options().write(true).open(to)?;
     f.set_len((f.metadata()?.len() as f64 * share) as u64)?;
+    f.seek(SeekFrom::End(0))?;
     f.write_all(&vec![0; zeros])?;
     drop(f);
     media::settle(to)?;

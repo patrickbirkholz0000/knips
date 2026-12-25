@@ -253,6 +253,7 @@ export const events = {
   itemsChanged: (fn: (items: CaptureItem[]) => void) => on<CaptureItem[]>("items-changed", fn),
   cardsChanged: (fn: (s: CardsState) => void) => on<CardsState>("cards-changed", fn),
   hudShow: (fn: (m: HudMessage) => void) => on<HudMessage>("hud-show", fn),
+  hudHide: (fn: () => void) => on<null>("hud-hide", fn),
   recordingState: (fn: (s: RecordingState) => void) => on<RecordingState>("recording-state", fn),
   scrollState: (fn: (s: ScrollState) => void) => on<ScrollState>("scroll-state", fn),
   hotkeyRecorded: (fn: (r: HotkeyRecorded) => void) => on<HotkeyRecorded>("hotkey-recorded", fn),

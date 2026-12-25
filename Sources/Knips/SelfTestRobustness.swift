@@ -507,6 +507,24 @@ extension SelfTest {
             print("  Schreibfehler \(stops ? "beim Abschließen" : "mittendrin"): Video gespeichert, Meldung „\(errors.last ?? "–")“")
         }
 
+        // Dauert das Speichern (langer Ton, langsames Laufwerk), steht solange da, worauf man wartet.
+        for (delay, told) in [(0.2, false), (1.6, true)] {
+            let saving = FakeRecordingSession(sample: true, stopDelay: delay)
+            run(saving)
+            _ = await until(5) { rc.phase == .recording }
+            HUD.debugLast = nil
+            rc.stop(save: true)
+            var stood = false
+            _ = await until(5) {
+                stood = stood || HUD.staying == RecordingController.savingHint
+                return rc.phase == .idle
+            }
+            if stood != told || HUD.staying != nil || (HUD.debugLast != nil) != told {
+                problems.append("Speichern dauert \(delay) s: Hinweis \(stood), danach \(HUD.staying ?? "weg"), zuletzt „\(HUD.debugLast ?? "–")“")
+            }
+        }
+        print("  Speichern dauert: „\(RecordingController.savingHint)“ erst nach einer Sekunde, danach weg")
+
         // Volume fast voll: Es beginnt keine Aufnahme, und eine laufende endet rechtzeitig von selbst.
         RecordingController.debugFreeSpace = 100 << 20
         let refused = FakeRecordingSession()
@@ -577,11 +595,14 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
     let sample: Bool
     /// Der Abschluss der Datei scheitert.
     let failsToFinish: Bool
+    /// So lange dauert der Abschluss.
+    let stopDelay: Double
 
-    init(startDelay: Double = 0, sample: Bool = false, failsToFinish: Bool = false) {
+    init(startDelay: Double = 0, sample: Bool = false, failsToFinish: Bool = false, stopDelay: Double = 0) {
         self.startDelay = startDelay
         self.sample = sample
         self.failsToFinish = failsToFinish
+        self.stopDelay = stopDelay
     }
 
     func start() async throws {
@@ -595,6 +616,7 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
 
     func stop(deadline: Date?) async throws -> Double {
         stopped = true
+        try await Task.sleep(nanoseconds: UInt64(stopDelay * 1_000_000_000))
         guard sample else { throw ScreenRecorder.RecorderError.noFrames }
         if failsToFinish { throw ScreenRecorder.RecorderError.writer("Abschluss") }
         return 1

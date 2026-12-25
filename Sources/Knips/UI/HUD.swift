@@ -8,6 +8,8 @@ import SwiftUI
     private static var hideWork: DispatchWorkItem?
     /// Zählt die Hinweise: Das Ende eines Ausblendens gilt nur, wenn seitdem kein neuer erschienen ist.
     private static var shown = 0
+    /// Der Hinweis, der gerade steht, bis seine Arbeit fertig ist (`during`).
+    private(set) static var staying: String?
 
     #if KNIPS_DEV
     /// Nur Selbsttests: der letzte Hinweis, der erschienen wäre.
@@ -19,7 +21,25 @@ import SwiftUI
     /// Nicht „Kein Text gefunden“: Gelesen wurde gar nichts, weil die Texterkennung von macOS nicht lief.
     static func textUnreadable() { show(unreadable, symbol: "exclamationmark.triangle.fill") }
 
-    static func show(_ text: String, symbol: String = "checkmark.circle.fill", on screen: NSScreen? = nil) {
+    /// Führt `work` aus. Dauert es länger als eine Sekunde, sagt `text` solange, worauf man wartet.
+    static func during<T>(_ text: String, on screen: NSScreen? = nil, _ work: () async throws -> T) async rethrows -> T {
+        let hint = Task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if !Task.isCancelled { show(text, symbol: "hourglass", on: screen, stays: true) }
+        }
+        defer {
+            hint.cancel()
+            // Ein neuerer Hinweis bleibt stehen.
+            if staying == text {
+                staying = nil
+                fadeOut()
+            }
+        }
+        return try await work()
+    }
+
+    static func show(_ text: String, symbol: String = "checkmark.circle.fill", on screen: NSScreen? = nil, stays: Bool = false) {
+        staying = stays ? text : nil
         #if KNIPS_DEV
         debugLast = text
         #endif
@@ -45,15 +65,19 @@ import SwiftUI
         p.orderFrontRegardless()
         hideWork?.cancel()
         shown += 1
-        let token = shown
-        let work = DispatchWorkItem {
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.25
-                p.animator().alphaValue = 0
-            }, completionHandler: { onMainActor { if token == shown { p.orderOut(nil) } } })
-        }
+        if stays { return }
+        let work = DispatchWorkItem { onMainActor { fadeOut() } }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: work)
+    }
+
+    private static func fadeOut() {
+        guard let p = panel else { return }
+        let token = shown
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.25
+            p.animator().alphaValue = 0
+        }, completionHandler: { onMainActor { if token == shown { p.orderOut(nil) } } })
     }
 }
 

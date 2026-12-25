@@ -100,6 +100,8 @@ fn rescue(temp: &Path, err: anyhow::Error) -> anyhow::Error {
 // ------------------------------------------------------------------ Unterbrochene Aufnahmen
 
 const FILE_PREFIX: &str = "aufnahme-";
+/// Hinweis, wenn das Abschließen länger dauert.
+pub const SAVING: &str = "Video wird gespeichert …";
 
 /// Datei einer laufenden oder unterbrochenen Aufnahme im Temp-Ordner?
 pub fn is_recording_file(path: &Path) -> bool {
@@ -542,7 +544,10 @@ impl Recording {
                 return;
             }
             let problems = recorder.sound_problems();
+            // Meist sofort fertig. Auf langsamen Rechnern und in eine Ablage auf einem anderen Laufwerk dauert es.
+            let waiting = k.hud.waiting(SAVING);
             let result = recorder.stop().and_then(|_| k.store.add_video(&path, scale).map_err(|err| rescue(&path, err)));
+            drop(waiting);
             rec.teardown();
             match result {
                 Ok(item) => {

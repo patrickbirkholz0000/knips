@@ -299,11 +299,13 @@ export interface CardsState {
   rows: number;
 }
 
-export type HudIcon = "check" | "text" | "search" | "error" | "trash" | "dashed" | "pin" | "copy";
+export type HudIcon = "check" | "text" | "search" | "error" | "trash" | "dashed" | "pin" | "copy" | "wait";
 
 export interface HudMessage {
   text: string;
   icon: HudIcon;
+  /** Bleibt, bis ein anderer Hinweis oder `hud-hide` kommt. */
+  stays?: boolean;
 }
 
 export interface EditorSession {

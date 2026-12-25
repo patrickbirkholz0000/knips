@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CircleAlert, CircleCheck, BoxSelect, Copy, Pin, ScanText, TextSearch, Trash2, type LucideIcon } from "lucide-react";
+import { CircleAlert, CircleCheck, BoxSelect, Copy, Hourglass, Pin, ScanText, TextSearch, Trash2, type LucideIcon } from "lucide-react";
 import { events, inTauri, mockEmit, registerMock } from "../shared/ipc";
 import type { HudIcon, HudMessage } from "../shared/types";
 import "./hud.css";
@@ -13,6 +13,7 @@ const icons: Record<HudIcon, LucideIcon> = {
   dashed: BoxSelect,
   pin: Pin,
   copy: Copy,
+  wait: Hourglass,
 };
 
 const SHOW_MS = 1400;
@@ -37,10 +38,12 @@ export default function Hud(_: { params: string[]; query: URLSearchParams }) {
       setSeq((n) => n + 1);
       setFading(false);
       window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => setFading(true), SHOW_MS);
+      if (!m.stays) timer.current = window.setTimeout(() => setFading(true), SHOW_MS);
     });
+    const done = events.hudHide(() => setFading(true));
     return () => {
       off.then((f) => f());
+      done.then((f) => f());
       window.clearTimeout(timer.current);
     };
   }, []);

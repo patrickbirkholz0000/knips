@@ -45,6 +45,7 @@ extension SelfTest {
                 HUDView(text: "Kopiert", symbol: "checkmark.circle.fill")
                 HUDView(text: "Text kopiert · 3 Zeilen", symbol: "text.viewfinder")
                 HUDView(text: "Aufnahme verworfen", symbol: "trash.fill")
+                HUDView(text: RecordingController.savingHint, symbol: "hourglass")
                 HUDView(text: "Ablageordner nicht erreichbar – gespeichert in „Bilder/Knips“", symbol: "exclamationmark.triangle.fill")
                 HUDView(text: "Unterbrochene Aufnahme gerettet", symbol: "lifepreserver.fill")
             }

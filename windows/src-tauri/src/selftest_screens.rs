@@ -19,6 +19,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::app::{knips, TEST_ALERTS};
 use crate::hud::TEST_SHOWN;
+use crate::recording::SAVING;
 use crate::selftest::{eventually, probe, shoot};
 use crate::selftest_safety::{alerts, file, is_open, known, new_video, recording_of, wait_js, Checks};
 use crate::wm;
@@ -206,6 +207,23 @@ pub fn cards(app: &AppHandle, out: &Path) -> Result<()> {
     click_on(&window, ".cards-header button", (0.5, 0.5))?;
     check.ok("„Alle schließen“: Karten weg, Aufnahmen bleiben", eventually(3, || !window.is_visible().unwrap_or(true)) && k.store.item(items[0].id).is_some(), "");
     clipboard::set_disabled(true);
+
+    // Dauert das Speichern eines Videos (langsames Laufwerk), steht solange da, worauf man wartet.
+    let visible = || hud.is_visible().unwrap_or(false);
+    let clear = eventually(3, || !visible());
+    shown();
+    drop(k.hud.waiting(SAVING));
+    pause(1400);
+    check.ok("Schnell gespeichert: kein Hinweis", clear && shown().is_empty() && !visible(), "");
+    let waiting = k.hud.waiting(SAVING);
+    let told = eventually(3, visible);
+    // Länger, als ein gewöhnlicher Hinweis steht.
+    pause(2200);
+    let text = probe(&hud, "document.querySelector('.hud:not(.fading)')?.innerText ?? 'weg'", Duration::from_secs(2))?;
+    shoot(app, hud.label(), out, "einblendung-speichern.png")?;
+    drop(waiting);
+    let gone = eventually(3, || !visible());
+    check.ok("Dauert es, steht der Hinweis, bis alles gespeichert ist", told && text == SAVING && gone, format!("erschienen {told}, danach „{text}“, am Ende weg {gone}"));
     check.done()
 }
 

@@ -241,6 +241,8 @@ import SwiftUI
         stop(save: true, reason: reason)
     }
 
+    nonisolated static let savingHint = "Video wird gespeichert …"
+
     /// `deadline`: bis wann Mikrofon und Computerton zu einer Spur gemischt sein müssen (nur beim Beenden der App).
     /// `reason`: warum die Aufnahme von selbst endet.
     func stop(save: Bool, deadline: Date? = nil, reason: String? = nil) {
@@ -268,8 +270,12 @@ import SwiftUI
                 return
             }
             do {
-                _ = try await recorder.stop(deadline: deadline)
-                let item = try await CaptureStore.shared.addVideo(from: recorder.url, scale: scale)
+                // Meist sofort fertig. Lange Aufnahmen mit Mikrofon und Computerton zu mischen dauert auf älteren Macs, eine Ablage
+                // auf einem anderen Laufwerk auch.
+                let item = try await HUD.during(Self.savingHint, on: screen) {
+                    _ = try await recorder.stop(deadline: deadline)
+                    return try await CaptureStore.shared.addVideo(from: recorder.url, scale: scale)
+                }
                 Telemetry.count(.recordingSaved)
                 teardown()
                 let settings = AppSettings.shared

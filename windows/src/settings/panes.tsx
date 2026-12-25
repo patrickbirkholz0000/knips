@@ -13,6 +13,7 @@ import {
   Folder,
   Info,
   Keyboard,
+  Link2,
   Palette,
   RefreshCw,
   ScanText,
@@ -90,14 +91,6 @@ export function General({ boot: { settings: s } }: { boot: Bootstrap }) {
         </Row>
         <Row title="Mit Windows starten" description="Knips wartet still im Infobereich der Taskleiste.">
           <Switch on={s.launchAtLogin} onChange={(v) => set({ launchAtLogin: v })} label="Mit Windows starten" />
-        </Row>
-      </Section>
-      <Section
-        title="Befehle per Link"
-        footer="Sonst fragt Knips nach, bevor knips://fullscreen, knips://last oder knips://record aufnehmen – solche Links kann jede App und jede Webseite öffnen."
-      >
-        <Row title="Aufnahmen per Link ohne Rückfrage">
-          <Switch on={s.linkCaptureWithoutConfirm} onChange={(v) => set({ linkCaptureWithoutConfirm: v })} label="Aufnahmen per Link ohne Rückfrage" />
         </Row>
       </Section>
     </>
@@ -680,7 +673,11 @@ export function Privacy({ boot }: { boot: Bootstrap }) {
             Ablageordner, Kopieren und Herausziehen geben nie das Original weiter.
           </Point>
           <Point icon={<Type size={17} strokeWidth={2} />} title="„Text kopieren“ lässt Zensiertes weg">
-            Wörter unter einem Balken kommen nicht mit.
+            Knips liest den Text aus dem fertigen Bild. Verdecktes und Weggeschnittenes kommt nicht mit.
+          </Point>
+          <Point icon={<Link2 size={17} strokeWidth={2} />} title="Links fragen erst nach">
+            knips://-Links kann jede App und jede Webseite öffnen. Aufnahmen und kopierte Texte daraus gibt es nur nach
+            deiner Zustimmung.
           </Point>
         </Card>
       </Section>
@@ -799,9 +796,9 @@ export function About({ boot }: { boot: Bootstrap }) {
           <Point icon={<ScanText size={17} strokeWidth={2} />} title="Text aus Screenshots kopieren" />
         </Card>
       </Section>
-      <Section title="Für Raycast & Co." footer="Bildschirm, letzter Bereich und Videostart fragen vorher nach (Allgemein → Befehle per Link).">
+      <Section title="Für Raycast & Co." footer="Bildschirm, letzter Bereich und Videostart fragen vorher nach.">
         <Row title="Befehle" stack>
-          <span className="st-mono">knips://area · window · fullscreen · record · text · last · menu</span>
+          <span className="st-mono">knips://area · window · fullscreen · record · text · scroll · last · pin · menu · history · settings</span>
         </Row>
       </Section>
       <Section title="Lizenz">

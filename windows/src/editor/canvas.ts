@@ -477,7 +477,7 @@ export class CanvasController {
       a.start.y -= fontSize(a, m.scale) * 0.6;
       m.add(a);
       m.select(a.id);
-      this.beginTextEditing(a.id, true);
+      this.beginTextEditing(a.id);
       this.drag = { t: "none" };
     } else if (kind === "counter") {
       m.checkpoint();
@@ -586,7 +586,7 @@ export class CanvasController {
         const r = annotationRect(a), s = this.scaleFactor;
         const tooSmall = lineLike ? Math.hypot(a.end.x - a.start.x, a.end.y - a.start.y) * s < 6 : r.width * s < 4 || r.height * s < 4;
         const start = this.rawRedaction?.start;
-        const target = tooSmall && a.kind === "redact" && start ? m.textTarget(start, e.altKey) : null;
+        const target = tooSmall && a.kind === "redact" && start && m.textReady ? m.textTarget(start, e.altKey) : null;
         if (target) {
           // Klick auf Text: Balken über Zeile bzw. Wort.
           m.update(d.id, (x) => { x.start = { x: target.x, y: target.y }; x.end = { x: maxX(target), y: maxY(target) }; });
@@ -595,12 +595,23 @@ export class CanvasController {
         } else if (tooSmall) {
           m.remove(d.id);
           m.dropCheckpoint();
+          if (a.kind === "redact" && start) {
+            // Text noch nicht erkannt (großes Bild, langsamer Rechner): Der Klick zählt trotzdem.
+            if (!m.textReady) void m.censorTextWhenRecognized(start, e.altKey);
+            else if (m.textFailed) m.missedText();
+          }
         } else {
           m.select(d.id);
-          if (a.kind === "redact") void api.telemetryCount("censor_manual");
+          if (a.kind === "redact") {
+            void api.telemetryCount("censor_manual");
+            // Alt beim Ziehen: exakt wie gezogen, auch später.
+            if (!e.altKey) m.snapWhenRecognized(d.id);
+          }
         }
       }
     }
+    // Klick auf einen Griff ohne Ziehen: kein Schritt für „Widerrufen“.
+    if (d.t !== "none") m.settleCheckpoint();
     this.drag = { t: "none" };
     this.rawRedaction = null;
     this.invalidate();
@@ -722,7 +733,7 @@ export class CanvasController {
 
   // ------------------------------------------------------------ Text
 
-  private beginTextEditing(id: string, isNew = false) {
+  private beginTextEditing(id: string) {
     const a = this.m.annotations.find((x) => x.id === id);
     if (!a) return;
     this.editingID = id;
@@ -765,7 +776,6 @@ export class CanvasController {
     input.addEventListener("blur", () => this.endTextEditing());
     this.host.appendChild(input);
     this.input = input;
-    (input as HTMLInputElement & { _new?: boolean })._new = isNew;
     input.focus();
     input.select();
     this.invalidate();
@@ -777,16 +787,17 @@ export class CanvasController {
     this.editingID = null;
     this.input = null;
     const text = input.value.trim();
-    const wasNew = (input as HTMLInputElement & { _new?: boolean })._new;
     input.remove();
     const m = this.m;
     const a = m.annotations.find((x) => x.id === id);
     if (text === "") {
       if (a) {
-        // Neuer, leerer Text: der Checkpoint vom Anlegen war umsonst.
-        if (wasNew && a.text === "") m.dropCheckpoint();
-        else if (a.text !== "") m.checkpoint();
+        // Vorhandenen Text geleert: als eigener Schritt, damit Strg+Z ihn zurückholt. Neuer Text ohne Inhalt: Der
+        // Checkpoint vom Klick wird verworfen, als wäre nichts geschehen.
+        const existed = a.text !== "";
+        if (existed) m.checkpoint();
         m.remove(id);
+        if (!existed) m.settleCheckpoint();
       }
       m.select(null);
     } else {

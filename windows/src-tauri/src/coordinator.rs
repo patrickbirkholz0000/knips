@@ -7,6 +7,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use knips_core::geometry::IRect;
 use knips_core::imageops;
+use knips_core::links::CaptureSource;
 use knips_core::settings::HotkeyAction;
 use knips_core::RgbaImage;
 use knips_platform::overlay::{self, Purpose, Selection};
@@ -31,18 +32,24 @@ pub struct Coordinator {
 }
 
 impl Coordinator {
-    /// Aus Kürzel, Menü oder URL. Kehrt sofort zurück; die Arbeit läuft in einem eigenen Thread.
+    /// Aus Kürzel, Menü oder Taskleisten-Symbol. Kehrt sofort zurück; die Arbeit läuft in einem eigenen Thread.
     pub fn perform(&self, action: HotkeyAction) {
+        self.perform_from(action, CaptureSource::User);
+    }
+
+    /// Wie `perform`, mit Quelle: Was ein knips://-Link auslöst, kommt nie von selbst in die Zwischenablage, und
+    /// das Auswahl-Overlay nimmt ⏎ und Klicks erst nach der Schutzzeit an.
+    pub fn perform_from(&self, action: HotkeyAction, source: CaptureSource) {
         std::thread::spawn(move || {
             let c = &knips().coordinator;
             match action {
-                HotkeyAction::CaptureArea => c.capture_interactive(false),
-                HotkeyAction::CaptureWindow => c.capture_interactive(true),
-                HotkeyAction::CaptureFullscreen => c.capture_fullscreen(),
-                HotkeyAction::CaptureLastArea => c.capture_last_area(),
-                HotkeyAction::CaptureText => c.capture_text(),
-                HotkeyAction::CaptureScrolling => c.capture_scrolling(),
-                HotkeyAction::ToggleRecording => c.toggle_recording(),
+                HotkeyAction::CaptureArea => c.capture_interactive(false, source),
+                HotkeyAction::CaptureWindow => c.capture_interactive(true, source),
+                HotkeyAction::CaptureFullscreen => c.capture_fullscreen(source),
+                HotkeyAction::CaptureLastArea => c.capture_last_area(source),
+                HotkeyAction::CaptureText => c.capture_text(source),
+                HotkeyAction::CaptureScrolling => c.capture_scrolling(source),
+                HotkeyAction::ToggleRecording => c.toggle_recording(source),
                 HotkeyAction::PinClipboard => c.pin_clipboard(),
             }
         });
@@ -53,6 +60,7 @@ impl Coordinator {
         &self,
         purpose: Purpose,
         window_mode: bool,
+        source: CaptureSource,
         on_result: impl FnOnce(Selection, Vec<Frozen>) + Send + 'static,
     ) {
         if overlay::is_active() || knips().recording.is_busy() || self.preparing.swap(true, Ordering::SeqCst) {
@@ -82,6 +90,7 @@ impl Coordinator {
                 windows,
                 purpose,
                 window_mode,
+                source.arm_delay(),
                 Box::new(move |selection| {
                     drop(conceal);
                     on_result(selection, kept)
@@ -95,13 +104,13 @@ impl Coordinator {
 
     // ------------------------------------------------------------ Screenshot
 
-    pub fn capture_interactive(&self, window_mode: bool) {
-        self.present_overlay(Purpose::Screenshot, window_mode, |selection, frozen| {
-            knips().coordinator.handle_screenshot(selection, &frozen);
+    pub fn capture_interactive(&self, window_mode: bool, source: CaptureSource) {
+        self.present_overlay(Purpose::Screenshot, window_mode, source, move |selection, frozen| {
+            knips().coordinator.handle_screenshot(selection, &frozen, source);
         });
     }
 
-    pub fn capture_fullscreen(&self) {
+    pub fn capture_fullscreen(&self, source: CaptureSource) {
         if overlay::is_active() || self.still_in_flight.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -115,14 +124,14 @@ impl Coordinator {
                 knips().shutter();
                 let f = frozen.remove(0);
                 count("capture_fullscreen");
-                self.finish(f.image, f.monitor.scale, &f.monitor);
+                self.finish(f.image, f.monitor.scale, &f.monitor, source);
             }
             Ok(_) => {}
             Err(err) => report(&err),
         }
     }
 
-    fn handle_screenshot(&self, selection: Selection, frozen: &[Frozen]) {
+    fn handle_screenshot(&self, selection: Selection, frozen: &[Frozen], source: CaptureSource) {
         if matches!(selection, Selection::Cancelled) {
             return;
         }
@@ -138,24 +147,24 @@ impl Coordinator {
             Selection::Cancelled => {}
             Selection::FullScreen { monitor } => {
                 if let Some(f) = still(&monitor) {
-                    self.finish(f.image.clone(), f.monitor.scale, &monitor);
+                    self.finish(f.image.clone(), f.monitor.scale, &monitor, source);
                 }
             }
             Selection::Area { monitor, rect } => {
                 if let Some(image) = still(&monitor).and_then(|f| imageops::crop(&f.image, rect)) {
                     *self.last_area.lock() = Some((monitor.id, rect));
-                    self.finish(image, monitor.scale, &monitor);
+                    self.finish(image, monitor.scale, &monitor, source);
                 }
             }
             Selection::Window { window, monitor } => {
                 match capture::window_image(&window) {
-                    Ok(image) => self.finish(image, monitor.scale, &monitor),
+                    Ok(image) => self.finish(image, monitor.scale, &monitor, source),
                     Err(err) => {
                         // Fallback: Ausschnitt aus dem Standbild.
                         log::warn!("Fensteraufnahme fehlgeschlagen ({err:#}), nehme Ausschnitt");
                         let local = window_local(&window.rect, &monitor);
                         if let Some(image) = still(&monitor).zip(local).and_then(|(f, r)| imageops::crop(&f.image, r)) {
-                            self.finish(image, monitor.scale, &monitor);
+                            self.finish(image, monitor.scale, &monitor, source);
                         }
                     }
                 }
@@ -170,7 +179,7 @@ impl Coordinator {
     }
 
     /// Gleicher Ausschnitt wie beim letzten Mal — ohne Overlay.
-    pub fn capture_last_area(&self) {
+    pub fn capture_last_area(&self, source: CaptureSource) {
         if overlay::is_active() {
             return;
         }
@@ -178,7 +187,7 @@ impl Coordinator {
         let found = last.and_then(|(id, rect)| monitors::list().into_iter().find(|m| m.id == id).map(|m| (m, rect)));
         let Some((monitor, rect)) = found else {
             knips().hud.show("Noch kein Bereich aufgenommen", "dashed");
-            self.capture_interactive(false);
+            self.capture_interactive(false, source);
             return;
         };
         if self.still_in_flight.swap(true, Ordering::SeqCst) {
@@ -193,7 +202,7 @@ impl Coordinator {
                 if let Some(image) = frozen.first().and_then(|f| imageops::crop(&f.image, rect)) {
                     knips().shutter();
                     count("capture_last_area");
-                    self.finish(image, monitor.scale, &monitor);
+                    self.finish(image, monitor.scale, &monitor, source);
                 }
             }
             Err(err) => report(&err),
@@ -201,21 +210,21 @@ impl Coordinator {
     }
 
     /// Bereich wählen, dann scrollen — Knips setzt die Abschnitte zu einem langen Bild zusammen.
-    pub fn capture_scrolling(&self) {
+    pub fn capture_scrolling(&self, source: CaptureSource) {
         if knips().scroll.is_active() {
             knips().scroll.finish(true);
             return;
         }
-        self.present_overlay(Purpose::Scroll, false, |selection, _| {
+        self.present_overlay(Purpose::Scroll, false, source, move |selection, _| {
             if let Some((monitor, rect)) = area_of(selection) {
-                knips().scroll.begin(monitor, rect);
+                knips().scroll.begin(monitor, rect, source);
             }
         });
     }
 
-    /// Bereich ziehen → erkannter Text in die Zwischenablage, keine Datei.
-    pub fn capture_text(&self) {
-        self.present_overlay(Purpose::Text, false, |selection, frozen| {
+    /// Bereich ziehen → erkannter Text in die Zwischenablage, keine Datei. Per Link erst nach „Text kopieren?“.
+    pub fn capture_text(&self, source: CaptureSource) {
+        self.present_overlay(Purpose::Text, false, source, move |selection, frozen| {
             let image = match &selection {
                 Selection::Cancelled => None,
                 Selection::Area { monitor, rect } => frozen.iter().find(|f| f.monitor.id == monitor.id).and_then(|f| imageops::crop(&f.image, *rect)),
@@ -225,25 +234,29 @@ impl Coordinator {
             };
             if let Some(image) = image {
                 count("capture_text");
-                copy_text_of(&image);
+                copy_text_of(&image, source);
             }
         });
     }
 
     /// Legt die Aufnahme an. Kodieren und Schreiben laufen im Hintergrund; die Zwischenablage
     /// liefert die Bilddaten erst, wenn eine App sie anfragt.
-    pub fn finish(&self, image: RgbaImage, scale: f64, monitor: &Monitor) {
+    pub fn finish(&self, image: RgbaImage, scale: f64, monitor: &Monitor, source: CaptureSource) {
         let k = knips();
         let settings = k.settings.get();
-        let source = Arc::new(image);
-        let for_output = source.clone();
+        let original = Arc::new(image);
+        let for_output = original.clone();
         let output = output_promise(&settings, scale, settings.image_format, move || Some(for_output.as_ref().clone()));
-        let image = Arc::try_unwrap(source).unwrap_or_else(|a| a.as_ref().clone());
+        let image = Arc::try_unwrap(original).unwrap_or_else(|a| a.as_ref().clone());
         match k.store.add_image(image, scale, Some(output.clone()), None) {
             Ok(item) => {
-                if settings.copy_to_clipboard {
-                    // Noch unzensiert: nicht in den Zwischenablageverlauf (Win+V) und nicht in die Cloud.
-                    let _ = clipboard::set_image_private(Arc::new(output));
+                // Per Link ausgelöst: nie von selbst in die Zwischenablage — kopieren geht über Karte oder Editor.
+                if settings.copy_to_clipboard && source == CaptureSource::User {
+                    // Noch unzensiert: nicht in den Zwischenablageverlauf (Win+V) und nicht in die Cloud. Mit der
+                    // Kennung der Aufnahme, damit der Editor sie später durch die zensierte Fassung ersetzen kann.
+                    if let Err(err) = clipboard::set_item_image(&item.id.to_string(), Arc::new(output), true) {
+                        clipboard_busy(&err);
+                    }
                 }
                 if settings.show_quick_access {
                     k.cards.show(item.clone(), monitor.clone());
@@ -258,7 +271,7 @@ impl Coordinator {
 
     // ------------------------------------------------------------ Bildschirmaufnahme
 
-    pub fn toggle_recording(&self) {
+    pub fn toggle_recording(&self, source: CaptureSource) {
         let recording = &knips().recording;
         if recording.is_busy() {
             // Läuft: speichern. Countdown: abbrechen.
@@ -270,9 +283,9 @@ impl Coordinator {
             crate::recording::media_missing_hint();
             return;
         }
-        self.present_overlay(Purpose::Recording, false, |selection, _| {
+        self.present_overlay(Purpose::Recording, false, source, move |selection, _| {
             if let Some((monitor, rect)) = area_of(selection) {
-                knips().recording.begin(monitor, rect);
+                knips().recording.begin(monitor, rect, source);
             }
         });
     }
@@ -310,21 +323,43 @@ impl Coordinator {
     }
 }
 
-/// Text eines Bildes erkennen und kopieren (mit Einblendung wie auf dem Mac).
-pub fn copy_text_of(image: &RgbaImage) {
+/// Text eines Bildes erkennen und kopieren (mit Einblendung wie auf dem Mac). Per Link erfasster Text kommt erst
+/// nach der Rückfrage „Text kopieren?“ in die Zwischenablage.
+pub fn copy_text_of(image: &RgbaImage, source: CaptureSource) {
     let k = knips();
-    let lines = knips_platform::ocr::recognize(image).unwrap_or_else(|err| {
-        log::error!("Texterkennung fehlgeschlagen: {err:#}");
-        vec![]
-    });
-    let text = knips_core::textlayout::plain_text(&lines, &[]);
-    if text.is_empty() {
-        k.hud.show("Kein Text gefunden", "search");
-    } else {
-        let _ = clipboard::set_text(&text);
-        let n = text.lines().count();
-        k.hud.show(format!("Text kopiert · {n} Zeile{}", if n == 1 { "" } else { "n" }), "text");
+    match text_of(image) {
+        // Nicht „Kein Text gefunden“: Erkannt wurde gar nichts, weil die Texterkennung nicht lief.
+        Err(err) => {
+            log::error!("Texterkennung fehlgeschlagen: {err:#}");
+            k.hud.show("Text nicht lesbar – Texterkennung fehlgeschlagen", "error");
+        }
+        Ok(text) if text.is_empty() => k.hud.show("Kein Text gefunden", "search"),
+        Ok(text) if source == CaptureSource::Link => k.links.ask_text(text),
+        Ok(text) => copy_text(&text),
     }
+}
+
+/// Erkannter Text eines Bildes in Lesereihenfolge (leer = keiner gefunden).
+pub fn text_of(image: &RgbaImage) -> Result<String> {
+    Ok(knips_core::textlayout::plain_text(&knips_platform::ocr::recognize(image)?))
+}
+
+/// Text in die Zwischenablage, mit Einblendung.
+pub fn copy_text(text: &str) {
+    match clipboard::set_text(text) {
+        Ok(()) => {
+            let n = text.lines().count();
+            knips().hud.show(format!("Text kopiert · {n} Zeile{}", if n == 1 { "" } else { "n" }), "text");
+        }
+        Err(err) => clipboard_busy(&err),
+    }
+}
+
+/// Kopieren ging nicht (ein anderes Programm hält die Zwischenablage fest): sagen, statt Erfolg zu melden —
+/// sonst fügt man den alten Inhalt ein, ohne es zu merken.
+pub fn clipboard_busy(err: &anyhow::Error) {
+    log::error!("Zwischenablage: {err:#}");
+    knips().hud.show("Nicht kopiert – die Zwischenablage ist gerade belegt", "error");
 }
 
 /// Fenster-Rechteck (global) → monitor-lokal, auf den Monitor begrenzt.

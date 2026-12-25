@@ -1,5 +1,5 @@
 // Attrappen für den Editor ohne Tauri (Browser, Screenshots auf dem Mac).
-import { inTauri, registerMock } from "../shared/ipc";
+import { api, inTauri, registerMock } from "../shared/ipc";
 import { mockItems } from "../shared/mock";
 import type { EditorSession, Finding, TextLine, TextWord } from "../shared/types";
 
@@ -55,8 +55,22 @@ if (!inTauri) {
       initialTool: null,
     };
   });
-  registerMock("editor_text_lines", () => lines);
-  registerMock("editor_detect", (): Finding[] => {
+  // Zum Ausprobieren im Browser: `?text=langsam` hält die Texterkennung an, bis `__releaseText()` kommt,
+  // `?text=fehlt` lässt sie scheitern (kein Sprachpaket).
+  const wish = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("text");
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  (window as unknown as { __releaseText: () => void }).__releaseText = () => release();
+  const recognized = async () => {
+    if (wish() === "fehlt") throw "Texterkennung nicht verfügbar";
+    if (wish() === "langsam") await held;
+  };
+  registerMock("editor_text_lines", async () => {
+    await recognized();
+    return lines;
+  });
+  registerMock("editor_detect", async (): Promise<Finding[]> => {
+    await recognized();
     const find = (row: number, from: string, kind: Finding["kind"]): Finding => {
       const l = lines[row];
       const w = l.words.filter((x) => from && l.text.includes(from) && from.split(" ").includes(x.text));
@@ -77,9 +91,12 @@ if (!inTauri) {
     return mockItems.find((i) => i.id === id) ?? mockItems[0];
   });
   registerMock("set_editor_prefs", () => undefined);
-  registerMock("clipboard_text", ({ text }) => {
-    (window as unknown as { __clipboardText?: string }).__clipboardText = text;
+  registerMock("editor_copy_text", ({ id, width, height, rgba }) => {
+    (window as unknown as { __commits?: unknown[] }).__commits ??= [];
+    (window as unknown as { __commits: unknown[] }).__commits.push({ id, action: "text", width, height, bytes: rgba?.length ?? 0 });
+    return 7;
   });
-  registerMock("hud", () => undefined);
   registerMock("item_reveal", () => undefined);
+  // `?auto=1` blendet den Knopf der Auto-Zensur ein.
+  if (location.hash.includes("auto=1")) void api.setSettings({ showAutoRedact: true });
 }

@@ -5,6 +5,16 @@ import { api, events, fileUrl } from "../shared/ipc";
 import type { CaptureItem, Rect, RedactStyle, SensitiveKind, VideoDocument, VideoRedaction, VideoSession } from "../shared/types";
 import { integral, offsetRedaction, rectAt } from "./redact";
 
+/** Was gerade läuft — immer nur eines. */
+export type Job = "follow" | "detect" | "save" | "gif";
+
+const JOB_TITLE: Record<Job, string> = {
+  follow: "Balken folgt dem Inhalt …",
+  detect: "Suche sensible Daten im Video …",
+  save: "Video wird gespeichert …",
+  gif: "GIF wird erstellt …",
+};
+
 export interface VideoState {
   item: CaptureItem;
   currentTime: number;
@@ -14,8 +24,9 @@ export interface VideoState {
   redactions: VideoRedaction[];
   selectedId: string | null;
   style: RedactStyle;
-  dirty: boolean;
-  busy: string | null;
+  job: Job | null;
+  /** Was danach noch kommt, z. B. „wird danach gespeichert“. */
+  busyNote: string | null;
   progress: number;
   toast: { text: string; error: boolean } | null;
   thumbnails: string[];
@@ -43,6 +54,9 @@ export class VideoModel {
   private undoStack: Snapshot[] = [];
   private toastTimer = 0;
   private cancelled = false;
+  /** Bearbeitungsstand, der im Video in der Ablage steht (JSON). */
+  private savedDocument: string;
+  private idleWaiters: ((ok: boolean) => void)[] = [];
   private offProgress: Promise<() => void>;
 
   constructor(session: VideoSession, style: RedactStyle) {
@@ -62,16 +76,17 @@ export class VideoModel {
       redactions: doc.redactions,
       selectedId: null,
       style,
-      dirty: false,
-      busy: null,
+      job: null,
+      busyNote: null,
       progress: 0,
       toast: null,
       thumbnails: [],
       canUndo: false,
     };
     this.s.currentTime = this.s.trimStart;
+    this.savedDocument = JSON.stringify(this.document);
     this.offProgress = events.videoProgress((p) => {
-      if (p.id === this.id && this.s.busy) this.set({ progress: p.progress });
+      if (p.id === this.id && this.s.job) this.set({ progress: p.progress });
     });
     api
       .videoThumbnails(this.id, 12)
@@ -96,7 +111,7 @@ export class VideoModel {
     window.clearTimeout(this.toastTimer);
     this.video?.pause();
     this.offProgress.then((f) => f());
-    if (this.s.busy) api.videoCancel(this.id).catch(() => {});
+    if (this.s.job) api.videoCancel(this.id).catch(() => {});
   }
 
   // ------------------------------------------------------------ Abgeleitetes
@@ -109,6 +124,22 @@ export class VideoModel {
       trimEnd: trimEnd < this.duration - 0.001 ? trimEnd : null,
       redactions,
     };
+  }
+
+  /** Steht etwas noch nicht im Video in der Ablage? Zurückgenommene Änderungen zählen nicht. */
+  get dirty() {
+    return JSON.stringify(this.document) !== this.savedDocument;
+  }
+
+  /** Text neben dem Fortschritt. */
+  get busy(): string | null {
+    if (!this.s.job) return null;
+    return this.s.busyNote ? `${JOB_TITLE[this.s.job]} · ${this.s.busyNote}` : JOB_TITLE[this.s.job];
+  }
+
+  /** Schreibt gerade eine Datei. Das Fenster wartet damit aufs Schließen. */
+  get isExporting() {
+    return this.s.job === "save" || this.s.job === "gif";
   }
 
   get selected(): VideoRedaction | undefined {
@@ -157,20 +188,23 @@ export class VideoModel {
     const { redactions, trimStart, trimEnd } = this.s;
     this.undoStack.push({ redactions, trimStart, trimEnd });
     if (this.undoStack.length > 200) this.undoStack.shift();
-    this.set({ canUndo: true, dirty: true });
+    this.set({ canUndo: true });
   }
 
   undo() {
+    // Schritte, die nichts verändert haben (Klick auf einen Griff ohne Ziehen), überspringen.
+    const same = (a: Snapshot, b: Snapshot) => a.redactions === b.redactions && a.trimStart === b.trimStart && a.trimEnd === b.trimEnd;
+    while (this.undoStack.length > 0 && same(this.undoStack[this.undoStack.length - 1], this.s)) this.undoStack.pop();
     const last = this.undoStack.pop();
-    if (!last) return;
-    this.set({ ...last, canUndo: this.undoStack.length > 0, dirty: true });
+    if (!last) return this.set({ canUndo: false });
+    this.set({ ...last, canUndo: this.undoStack.length > 0 });
   }
 
   setTrim(start?: number, end?: number) {
     let { trimStart, trimEnd } = this.s;
     if (start !== undefined) trimStart = Math.max(0, Math.min(start, trimEnd - 0.2));
     if (end !== undefined) trimEnd = Math.min(this.duration, Math.max(end, trimStart + 0.2));
-    this.set({ trimStart, trimEnd, dirty: true });
+    this.set({ trimStart, trimEnd });
   }
 
   /** Neue Felder gelten zunächst für die ganze (gekürzte) Länge — lieber zu viel als zu wenig verdecken. */
@@ -190,7 +224,7 @@ export class VideoModel {
   }
 
   updateRedaction(id: string, change: (r: VideoRedaction) => VideoRedaction) {
-    this.set({ redactions: this.s.redactions.map((r) => (r.id === id ? change(r) : r)), dirty: true });
+    this.set({ redactions: this.s.redactions.map((r) => (r.id === id ? change(r) : r)) });
   }
 
   moveRedaction(id: string, dx: number, dy: number) {
@@ -216,10 +250,10 @@ export class VideoModel {
   setStyle(style: RedactStyle) {
     this.set({ style });
     void api.setSettings({ redactStyle: style });
-    const id = this.s.selectedId;
-    if (!id) return;
+    const sel = this.selected;
+    if (!sel || sel.style === style) return;
     this.checkpoint();
-    this.updateRedaction(id, (r) => ({ ...r, style }));
+    this.updateRedaction(sel.id, (r) => ({ ...r, style }));
   }
 
   selectedStartHere() {
@@ -247,15 +281,32 @@ export class VideoModel {
 
   // ------------------------------------------------------------ Hintergrundarbeit
 
-  private begin(text: string): boolean {
-    if (this.s.busy) return false;
+  private begin(job: Job): boolean {
+    if (this.s.job) return false;
     this.cancelled = false;
-    this.set({ busy: text, progress: 0 });
+    this.set({ job, progress: 0 });
     return true;
   }
 
-  private end() {
-    this.set({ busy: null, progress: 0 });
+  private end(ok: boolean) {
+    this.set({ job: null, progress: 0 });
+    const waiters = this.idleWaiters;
+    this.idleWaiters = [];
+    waiters.forEach((w) => w(ok));
+  }
+
+  /** Gescheitert oder abgebrochen: Es bleibt, wie es war — und Knips sagt es, statt still nichts zu tun. */
+  private failed(title: string, e: unknown) {
+    this.end(false);
+    if (this.cancelled) this.showToast("Abgebrochen", true);
+    else this.showToast(`${title}: ${errorText(e)}`, true);
+  }
+
+  /** Wartet, bis nichts mehr läuft. `false`: Der Vorgang ist gescheitert oder wurde abgebrochen. */
+  async waitUntilIdle(): Promise<boolean> {
+    let ok = true;
+    while (this.s.job) ok = await new Promise<boolean>((r) => this.idleWaiters.push(r));
+    return ok;
   }
 
   cancel() {
@@ -266,18 +317,17 @@ export class VideoModel {
   /** Ausgewählter Balken folgt dem Inhalt (z. B. beim Scrollen) — ab der aktuellen Position vor und zurück. */
   async followSelected() {
     const sel = this.selected;
-    if (!sel || !this.begin("Balken folgt dem Inhalt …")) return;
+    if (!sel || !this.begin("follow")) return;
     const t0 = Math.max(sel.start, Math.min(this.s.currentTime, sel.end));
     const rect = rectAt(sel, t0);
     try {
       const points = await api.videoTrack(this.id, rect, t0, sel.start, sel.end);
-      this.end();
       this.checkpoint();
       this.updateRedaction(sel.id, (r) => ({ ...r, rect, track: points }));
+      this.end(true);
       this.showToast(`Balken folgt dem Inhalt (${points.length} Positionen)`);
     } catch (e) {
-      this.end();
-      if (!this.cancelled) this.showToast(`Verfolgen fehlgeschlagen: ${errorText(e)}`, true);
+      this.failed("Balken konnte dem Inhalt nicht folgen", e);
     }
   }
 
@@ -290,51 +340,68 @@ export class VideoModel {
   }
 
   async autoRedact(kinds: SensitiveKind[]) {
-    if (!this.begin("Suche sensible Daten im Video …")) return;
+    if (!this.begin("detect")) return;
     try {
       const found = await api.videoDetect(this.id, this.s.trimStart, this.s.trimEnd, this.s.style, kinds);
-      this.end();
-      if (!found || found.length === 0) return this.showToast("Nichts Sensibles gefunden");
-      this.checkpoint();
-      this.set({ redactions: [...this.s.redactions, ...found] });
-      this.showToast(`${found.length} Fundstelle${found.length === 1 ? "" : "n"} zensiert — bitte kurz prüfen`);
+      if (found.length > 0) {
+        this.checkpoint();
+        this.set({ redactions: [...this.s.redactions, ...found] });
+      }
+      this.end(true);
+      if (found.length === 0) this.showToast("Nichts Sensibles gefunden");
+      else this.showToast(`${found.length} Fundstelle${found.length === 1 ? "" : "n"} zensiert — bitte kurz prüfen`);
     } catch (e) {
-      this.end();
-      if (!this.cancelled) this.showToast(`Auto-Zensur fehlgeschlagen: ${errorText(e)}`, true);
+      this.failed("Auto-Zensur fehlgeschlagen", e);
     }
   }
 
   /** Speichert (Rust exportiert gekürzt + zensiert). Liefert true bei Erfolg. */
   async save(): Promise<boolean> {
-    if (!this.begin("Video wird gespeichert …")) return false;
+    if (!this.begin("save")) return false;
+    // Stand von jetzt: Wer während des Speicherns weiter zensiert, ändert damit nicht mehr das Video, das gerade
+    // geschrieben wird — das gilt dann weiter als ungespeichert.
+    const written = this.document;
     try {
-      const item = await api.videoSave(this.id, this.document);
-      this.end();
-      this.set({ item: item ?? this.s.item, dirty: false });
+      const item = await api.videoSave(this.id, written);
+      this.savedDocument = JSON.stringify(written);
+      this.set({ item: item ?? this.s.item });
+      this.end(true);
       this.showToast("Gespeichert");
       return true;
     } catch (e) {
-      this.end();
-      if (!this.cancelled) this.showToast(`Speichern fehlgeschlagen: ${errorText(e)}`, true);
+      this.failed("Speichern fehlgeschlagen", e);
       return false;
     }
   }
 
+  /**
+   * Speichert; läuft noch etwas (Auto-Zensur, „Folgen“, GIF), kommt es danach. Scheitert das oder wird es abgebrochen,
+   * passiert nichts weiter: Sonst ginge das Video ohne die gerade gesuchten Zensuren hinaus.
+   */
+  async saveWhenIdle(note: string): Promise<boolean> {
+    if (this.s.job) {
+      this.set({ busyNote: note });
+      const ok = await this.waitUntilIdle();
+      this.set({ busyNote: null });
+      if (!ok) return false;
+    }
+    return this.save();
+  }
+
   async exportGif() {
-    if (!this.begin("GIF wird erstellt …")) return;
+    if (!this.begin("gif")) return;
     try {
       await api.videoExportGif(this.id, this.document);
-      this.end();
+      this.end(true);
       this.showToast("GIF gespeichert");
     } catch (e) {
-      this.end();
-      if (!this.cancelled) this.showToast(`GIF-Export fehlgeschlagen: ${errorText(e)}`, true);
+      this.failed("GIF-Export fehlgeschlagen", e);
     }
   }
 
   async copyFile() {
-    if (this.s.busy) return;
-    if (this.s.dirty && !(await this.save())) return;
+    // Speichern gescheitert oder abgebrochen: nie die alte Datei kopieren, in der die Zensur noch fehlt.
+    if (!(await this.saveWhenIdle("wird danach kopiert"))) return;
     try {
       await api.itemCopy(this.id);
       this.showToast("Datei kopiert — in Slack, Mail usw. einfügen");

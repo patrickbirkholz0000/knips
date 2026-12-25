@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use knips_core::geometry::{IRect, Rect};
+use knips_core::links::CaptureSource;
 use knips_core::model::{CaptureKind, RedactStyle, VideoDocument, VideoRedaction};
 use knips_core::RgbaImage;
 use knips_platform::media::{self, FrameReader};
@@ -245,7 +246,7 @@ pub fn nomedia(app: &AppHandle, out: &Path) -> Result<()> {
 
     // Screenshots gehen weiter.
     let before = k.store.items().len();
-    k.coordinator.capture_fullscreen();
+    k.coordinator.capture_fullscreen(CaptureSource::User);
     let items = k.store.items();
     let shot = items.first().filter(|_| items.len() == before + 1).context("Bildschirmfoto ohne Media Foundation fehlt")?;
     if shot.kind != CaptureKind::Image {
@@ -279,7 +280,7 @@ pub fn nomedia(app: &AppHandle, out: &Path) -> Result<()> {
 
     // Video-Kürzel: Hinweis statt Auswahl-Overlay, keine Aufnahme (zuletzt — der Dialog bleibt offen).
     let hints = crate::recording::media_hints_shown();
-    k.coordinator.toggle_recording();
+    k.coordinator.toggle_recording(CaptureSource::User);
     if knips_platform::overlay::is_active() {
         knips_platform::overlay::cancel();
         bail!("Auswahl-Overlay trotz fehlender Media Foundation geöffnet");
@@ -358,7 +359,7 @@ pub fn oldwin(app: &AppHandle, _out: &Path) -> Result<()> {
     }
     // Ganzer Ablauf über den Koordinator und der Aufnahmerahmen (ohne Ausschluss) laufen fehlerfrei.
     let before = k.store.items().len();
-    k.coordinator.capture_fullscreen();
+    k.coordinator.capture_fullscreen(CaptureSource::User);
     if k.store.items().len() != before + 1 {
         bail!("Bildschirmfoto fehlt");
     }

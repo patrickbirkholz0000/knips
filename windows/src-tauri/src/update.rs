@@ -363,6 +363,8 @@ impl Updates {
             // Wie im Plugin aufräumen (Taskleisten-Symbol), und merken, dass es passiert ist.
             .on_before_exit(move || {
                 exiting.store(true, Ordering::SeqCst);
+                // Der Prozess endet gleich ohne `RunEvent::Exit`: ein kopiertes Bild jetzt noch ausliefern.
+                knips_platform::clipboard::flush();
                 app.cleanup_before_exit();
             });
         if let Feed::Test(url) = feed {

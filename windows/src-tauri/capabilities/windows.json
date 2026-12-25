@@ -160,12 +160,13 @@
     },
     {
       "identifier": "link-confirm",
-      "description": "Rückfrage vor Aufnahmen per knips://-Link: nur die eigene Antwort (Einstellungen nur lesen: Hell/Dunkel).",
+      "description": "Rückfrage vor Aufnahmen und Texten per knips://-Link: nur der eigene Inhalt und die eigene Antwort (Einstellungen nur lesen: Hell/Dunkel).",
       "windows": [
         "link-confirm-*"
       ],
       "permissions": [
         "allow-get-bootstrap",
+        "allow-link-confirm-info",
         "allow-link-confirm-shown",
         "allow-link-confirm-decide"
       ]
@@ -183,8 +184,7 @@
         "allow-editor-detect",
         "allow-editor-stage",
         "allow-editor-commit",
-        "allow-clipboard-text",
-        "allow-hud",
+        "allow-editor-copy-text",
         "allow-item-reveal",
         "allow-set-editor-prefs",
         "allow-set-settings",

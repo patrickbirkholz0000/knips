@@ -81,9 +81,13 @@ impl Pins {
         if let Ok(data) = std::fs::read(&info.path) {
             if let Ok(image) = imageops::decode(&data) {
                 let promise = ImagePromise::encoded(image, data, ImageFormat::Png);
-                let _ = knips_platform::clipboard::set_image(Arc::new(promise));
-                knips().hud.show("Kopiert", "check");
-                return true;
+                match knips_platform::clipboard::set_image(Arc::new(promise)) {
+                    Ok(()) => {
+                        knips().hud.show("Kopiert", "check");
+                        return true;
+                    }
+                    Err(err) => crate::coordinator::clipboard_busy(&err),
+                }
             }
         }
         false

@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use knips_core::geometry::Rect;
 use knips_core::imageops;
+use knips_core::links::CaptureSource;
 use knips_core::model::{CaptureItem, CaptureKind, Finding, Id, ImageDocument, ImageFormat, RedactStyle, SensitiveKind, TextLine, TrackPoint, VideoDocument, VideoRedaction};
 use knips_core::settings::{EditorPrefs, HotkeyAction, Settings};
 use knips_core::RgbaImage;
-use serde::Deserialize;
 use serde_json::Value;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -183,7 +183,7 @@ pub async fn item_copy(id: String) -> Res<()> {
                 let data = std::fs::read(&path)?;
                 let format = path.extension().and_then(|e| e.to_str()).and_then(ImageFormat::from_extension).unwrap_or(ImageFormat::Png);
                 let image = imageops::decode(&data)?;
-                knips_platform::clipboard::set_image(Arc::new(ImagePromise::encoded(image, data, format)))?;
+                knips_platform::clipboard::set_item_image(&item.id.to_string(), Arc::new(ImagePromise::encoded(image, data, format)), false)?;
                 count("copy_image");
             }
             CaptureKind::Video | CaptureKind::Gif => knips_platform::clipboard::set_files(&[path])?,
@@ -201,7 +201,7 @@ pub async fn item_copy_text(id: String) -> Res<()> {
     blocking(move || {
         knips().store.wait_until_written(item.id);
         let image = imageops::load(std::path::Path::new(&item.file_path))?;
-        crate::coordinator::copy_text_of(&image);
+        crate::coordinator::copy_text_of(&image, CaptureSource::User);
         Ok(())
     })
     .await
@@ -484,35 +484,6 @@ pub fn purge_originals() {
     k.store.purge_originals();
 }
 
-#[tauri::command]
-pub fn clipboard_text(text: String) -> Res<()> {
-    // Nur der Editor („Text kopieren“) ruft das auf.
-    knips_platform::clipboard::set_text(&text).map_err(err)?;
-    count("copy_text");
-    Ok(())
-}
-
-#[derive(Deserialize)]
-pub struct HudArgs {
-    text: String,
-    icon: String,
-}
-
-#[tauri::command]
-pub fn hud(message: HudArgs) {
-    let icon: &'static str = match message.icon.as_str() {
-        "text" => "text",
-        "search" => "search",
-        "error" => "error",
-        "trash" => "trash",
-        "dashed" => "dashed",
-        "pin" => "pin",
-        "copy" => "copy",
-        _ => "check",
-    };
-    knips().hud.show(message.text, icon);
-}
-
 // ------------------------------------------------------------------ Karten
 
 #[tauri::command]
@@ -607,28 +578,52 @@ pub fn editor_stage(id: String, document: ImageDocument) -> Res<()> {
     Ok(())
 }
 
-/// Rohdaten (RGBA) im Körper, Kennung/Aktion/Größe in den Kopfzeilen.
-#[tauri::command]
-pub async fn editor_commit(app: AppHandle, request: Request<'_>) -> Res<CaptureItem> {
-    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
-    let id = parse_id(&header("x-knips-id").ok_or("Kennung fehlt")?)?;
-    let action = header("x-knips-action").unwrap_or_else(|| "save".into());
-    let size = header("x-knips-size").ok_or("Größe fehlt")?;
+fn header(request: &Request<'_>, name: &str) -> Option<String> {
+    request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+}
+
+/// Gerendertes Bild aus dem Editor: Rohdaten (RGBA) im Körper, Kennung und Größe in den Kopfzeilen.
+fn rendered(request: &Request<'_>) -> Res<(Id, u32, u32, Vec<u8>)> {
+    let id = parse_id(&header(request, "x-knips-id").ok_or("Kennung fehlt")?)?;
+    let size = header(request, "x-knips-size").ok_or("Größe fehlt")?;
     let (w, h) = size.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))).ok_or("Größe ungültig")?;
     let InvokeBody::Raw(bytes) = request.body() else { return Err("Bilddaten fehlen".into()) };
-    let bytes = bytes.clone();
-    let result = blocking(move || {
-        let image = RgbaImage::from_raw(w, h, bytes).ok_or_else(|| anyhow::anyhow!("Bilddaten passen nicht zur Größe {w}×{h}"))?;
-        knips().editors.commit(id, &action, image)
-    })
-    .await;
+    Ok((id, w, h, bytes.clone()))
+}
+
+fn image_of(w: u32, h: u32, bytes: Vec<u8>) -> anyhow::Result<RgbaImage> {
+    RgbaImage::from_raw(w, h, bytes).ok_or_else(|| anyhow::anyhow!("Bilddaten passen nicht zur Größe {w}×{h}"))
+}
+
+/// Gerendertes Bild speichern, kopieren oder anpinnen (Aktion in der Kopfzeile).
+#[tauri::command]
+pub async fn editor_commit(app: AppHandle, request: Request<'_>) -> Res<CaptureItem> {
+    let action = header(&request, "x-knips-action").unwrap_or_else(|| "save".into());
+    let (id, w, h, bytes) = rendered(&request)?;
+    let done = action == "done";
+    let result = blocking(move || knips().editors.commit(id, &action, image_of(w, h, bytes)?)).await;
     // „Fertig“ schließt nur, wenn wirklich gespeichert wurde.
-    if header("x-knips-action").as_deref() == Some("done") && result.is_ok() {
+    if done && result.is_ok() {
         if let Some(w) = wm::get(&app, &format!("editor-{id}")) {
             let _ = w.destroy();
         }
     }
     result
+}
+
+/// „Text kopieren“ im Editor: Texterkennung auf dem gerenderten Bild. Liefert die Zahl der Zeilen (0 = kein Text).
+#[tauri::command]
+pub async fn editor_copy_text(request: Request<'_>) -> Res<usize> {
+    let (_, w, h, bytes) = rendered(&request)?;
+    count("copy_text");
+    blocking(move || {
+        let text = crate::coordinator::text_of(&image_of(w, h, bytes)?)?;
+        if !text.is_empty() {
+            knips_platform::clipboard::set_text(&text)?;
+        }
+        Ok(text.lines().count())
+    })
+    .await
 }
 
 // ------------------------------------------------------------------ Video-Editor
@@ -718,6 +713,12 @@ pub async fn update_install() -> Res<()> {
 
 // ------------------------------------------------------------------ knips://-Links
 
+/// Inhalt der Rückfrage im aufrufenden Fenster: Absender des Links, erkannter Text.
+#[tauri::command]
+pub fn link_confirm_info(window: WebviewWindow) -> crate::links::LinkInfo {
+    knips().links.info(window.label())
+}
+
 /// Das Fenster „Aufnahme per Link?“ meldet: Oberfläche bereit. Ab dem Moment, in dem es auch wirklich
 /// sichtbar ist, läuft die Schutzzeit (`true`); vorher `false`, die Oberfläche fragt dann erneut.
 #[tauri::command]
@@ -726,9 +727,9 @@ pub fn link_confirm_shown(window: WebviewWindow) -> bool {
     knips().links.shown(window.label(), visible)
 }
 
-/// Antwort aus dem Fenster „Aufnahme per Link?“. Zählt nur aus genau diesem Fenster; `false`, wenn
-/// nichts passiert ist (Schutzzeit läuft noch).
+/// Antwort aus dem Fenster „Aufnahme per Link?“ bzw. „Text kopieren?“. Zählt nur aus genau diesem
+/// Fenster; `false`, wenn nichts passiert ist (Schutzzeit läuft noch).
 #[tauri::command]
-pub fn link_confirm_decide(window: WebviewWindow, approved: bool, dont_ask_again: bool) -> bool {
-    knips().links.decide(window.label(), approved, dont_ask_again)
+pub fn link_confirm_decide(window: WebviewWindow, approved: bool) -> bool {
+    knips().links.decide(window.label(), approved)
 }

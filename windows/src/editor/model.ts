@@ -4,7 +4,6 @@ import { api } from "../shared/ipc";
 import type { Annotation, AnnotationKind, EditorSession, EditorTool, FrameStyle, ImageDocument, Point, Rect, RedactStyle, Rgba, Settings, StrokeSize, TextLine } from "../shared/types";
 import { area, contains, insetBy, integral, intersection, intersects, maxX, maxY, rectEq, union } from "./geometry";
 import { COLORS, DEFAULT_FRAME, EffectsCache, imageSize, sameColor, type BaseImage } from "./renderer";
-import { visibleText } from "./text";
 
 export const TOOLS: EditorTool[] = ["select", "arrow", "rectangle", "ellipse", "line", "text", "counter", "highlight", "redact", "crop"];
 export const TOOL_TITLE: Record<EditorTool, string> = {
@@ -27,6 +26,8 @@ interface Snapshot {
   frame: FrameStyle | null;
 }
 
+const sameSnapshot = (a: Snapshot, b: Snapshot) => JSON.stringify(a) === JSON.stringify(b);
+
 export const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
 
 export class EditorModel {
@@ -47,8 +48,16 @@ export class EditorModel {
   filled = false;
   selectedID: string | null = null;
   dirty = false;
+  /**
+   * Was gerade läuft (Auto-Zensur, Klick auf noch nicht erkannten Text). Kopieren, Speichern und Schließen warten
+   * darauf (`waitUntilCensored`), sonst ginge das Bild ohne die Zensur hinaus.
+   */
   busy: string | null = null;
+  /** Was danach noch kommt, wenn schon „Fertig“ oder „Kopieren“ gedrückt ist, z. B. „wird danach kopiert“. */
+  busyNote: string | null = null;
   toast: string | null = null;
+  /** Der Hinweis meldet ein Problem (Warnzeichen statt Haken). */
+  toastWarn = false;
   canUndo = false;
   canRedo = false;
   /** Zoom in Ansichtspunkten pro Bildpixel; null = einpassen. */
@@ -59,12 +68,24 @@ export class EditorModel {
   /** Wird vom Canvas gesetzt, wenn Texteingabe läuft (für Fertig/Kopieren). */
   commitPendingEdits: () => void = () => {};
 
+  /** Erkannte Textzeilen des Originals (im Hintergrund beim Öffnen) — für die schlauen Balken. */
   textLines: TextLine[] = [];
   textReady = false;
+  /** Die Texterkennung lief nicht (kein Sprachpaket, Fehler): Klicks auf Text können nichts finden. */
+  textFailed = false;
   private textWaiters: (() => void)[] = [];
+  /** Balken, die gezogen wurden, bevor der Text erkannt war — sie werden danach noch an die Wörter angepasst. */
+  private lateSnaps = new Map<string, Rect>();
+  private jobs: { id: number; text: string }[] = [];
+  private nextJob = 1;
+  /** Wie oft die Auto-Zensur nicht zu Ende kam (Texterkennung gescheitert). */
+  private failures = 0;
+  private idleWaiters: (() => void)[] = [];
 
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
+  /** Stand vor dem letzten Checkpoint (oberster Eintrag von `undoStack`) — kommt zurück, wenn die Aktion nichts verändert hat. */
+  private beforeCheckpoint: { redo: Snapshot[]; dirty: boolean } | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private toolBeforeCrop: EditorTool = "arrow";
   lastFrame: FrameStyle;
@@ -91,8 +112,8 @@ export class EditorModel {
     this.redactStyle = settings.redactStyle;
     this.lastFrame = p.lastFrameStyle ?? DEFAULT_FRAME;
     api.editorTextLines(this.item.id)
-      .then((l) => this.didRecognize(l ?? []))
-      .catch(() => this.didRecognize([]));
+      .then((l) => this.didRecognize(l ?? [], false))
+      .catch(() => this.didRecognize([], true));
   }
 
   // ---- Abo
@@ -107,15 +128,109 @@ export class EditorModel {
   }
 
   // ---- Text
-  private didRecognize(lines: TextLine[]) {
+  private didRecognize(lines: TextLine[], failed: boolean) {
     this.textLines = lines;
+    this.textFailed = failed;
     this.textReady = true;
-    this.textWaiters.forEach((f) => f());
+    this.snapLateBars();
+    const waiting = this.textWaiters;
     this.textWaiters = [];
+    waiting.forEach((f) => f());
     this.notify();
   }
   waitForText(): Promise<void> {
     return this.textReady ? Promise.resolve() : new Promise((r) => this.textWaiters.push(r));
+  }
+
+  // ---- Laufende Zensur
+  private begin(text: string): number {
+    const id = this.nextJob++;
+    this.jobs.push({ id, text });
+    this.busy = text;
+    this.notify();
+    return id;
+  }
+  private end(id: number) {
+    this.jobs = this.jobs.filter((j) => j.id !== id);
+    this.busy = this.jobs.at(-1)?.text ?? null;
+    if (this.jobs.length === 0) {
+      const waiting = this.idleWaiters;
+      this.idleWaiters = [];
+      waiting.forEach((f) => f());
+    }
+    this.notify();
+  }
+  /** Fehlt noch Zensur, die schon angestoßen ist? Dann ist das Bild nicht fertig. */
+  get isCensoring(): boolean {
+    return this.jobs.length > 0 || (!this.textReady && this.lateSnaps.size > 0);
+  }
+  /**
+   * Wartet, bis angestoßene Zensur im Bild ist: Auto-Zensur, Klicks auf Text, das Anpassen gezogener Balken.
+   * `false`, wenn die Auto-Zensur dabei gescheitert ist — das Bild ist dann noch unzensiert.
+   */
+  async waitUntilCensored(): Promise<boolean> {
+    const before = this.failures;
+    while (this.isCensoring) {
+      if (this.jobs.length === 0) {
+        const job = this.begin("Text wird erkannt …");
+        await this.waitForText();
+        this.end(job);
+      } else await new Promise<void>((r) => this.idleWaiters.push(r));
+    }
+    return this.failures === before;
+  }
+  setBusyNote(note: string | null) {
+    this.busyNote = note;
+    this.notify();
+  }
+
+  /** Ein Balken wurde gezogen, bevor der Text erkannt war: danach an die Wörter anpassen, wie sonst beim Ziehen. */
+  snapWhenRecognized(id: string) {
+    const a = this.annotations.find((x) => x.id === id);
+    if (this.textReady || a?.kind !== "redact") return;
+    this.lateSnaps.set(id, annotationRect(a));
+  }
+  private snapLateBars() {
+    for (const [id, drawn] of this.lateSnaps) {
+      const untouched = (a: Annotation) => a.id === id && rectEq(annotationRect(a), drawn);
+      // Seitdem verschoben, vergrößert oder gelöscht: So bleibt es.
+      if (!this.annotations.some(untouched)) continue;
+      const r = this.snappedRedaction(drawn);
+      if (rectEq(r, drawn)) continue;
+      const snap = (list: Annotation[]) => {
+        const a = list.find(untouched);
+        if (!a) return;
+        a.start = { x: r.x, y: r.y };
+        a.end = { x: maxX(r), y: maxY(r) };
+      };
+      // Auch in den Schritten von „Widerrufen“: Strg+Z holte sonst den knapperen Balken zurück.
+      snap(this.annotations);
+      this.undoStack.forEach((s) => snap(s.annotations));
+      this.redoStack.forEach((s) => snap(s.annotations));
+      this.dirty = true;
+    }
+    this.lateSnaps.clear();
+  }
+
+  /** Klick auf Text, bevor er erkannt ist: Balken über Zeile bzw. Wort, sobald feststeht, was dort steht. */
+  async censorTextWhenRecognized(p: Point, word: boolean) {
+    const job = this.begin("Text wird erkannt …");
+    await this.waitForText();
+    const target = this.textTarget(p, word);
+    if (target) {
+      this.checkpoint();
+      const a = this.makeAnnotation("redact", { x: target.x, y: target.y });
+      a.end = { x: maxX(target), y: maxY(target) };
+      this.annotations.push(a);
+      this.selectedID = a.id;
+      void api.telemetryCount("censor_smart");
+    } else this.missedText();
+    this.end(job);
+  }
+  /** Klick mit „Zensieren“ ins Leere: sagen, warum kein Balken erscheint. */
+  missedText() {
+    if (this.textFailed) this.showToast("Text nicht lesbar – Balken bitte ziehen", true);
+    else this.showToast("Hier steht kein Text", true);
   }
 
   /** Wortgenaue Zensur: Jedes Wort, das der Balken in der Höhe deutlich trifft, wird ganz bedeckt. */
@@ -143,12 +258,6 @@ export class EditorModel {
       if (w) return intersection(insetBy(w.rect, -pad, -pad), this.fullRect);
     }
     return intersection(insetBy(line.rect, -pad, -pad * 0.7), this.fullRect);
-  }
-
-  /** Text, wie er im gespeicherten Bild steht: ohne Zensiertes und ohne Weggeschnittenes. */
-  visibleText(): string {
-    const hidden = this.annotations.filter((a) => a.kind === "redact").map((a) => annotationRect(a));
-    return visibleText(this.textLines, hidden, this.crop);
   }
 
   get fullRect(): Rect {
@@ -180,29 +289,54 @@ export class EditorModel {
 
   // ---- Undo
   checkpoint() {
-    this.undoStack.push({ annotations: this.annotations.map((a) => ({ ...a })), crop: this.crop, frame: this.frame });
+    this.beforeCheckpoint = { redo: this.redoStack, dirty: this.dirty };
+    this.undoStack.push(this.snap());
     if (this.undoStack.length > 300) this.undoStack.shift();
     this.redoStack = [];
     this.dirty = true;
     this.refreshUndo();
   }
-  /** Verwirft den letzten Checkpoint, wenn die Aktion nichts verändert hat (Klick ohne Ziehen). */
+  /**
+   * Verwirft den letzten Checkpoint, wenn die Aktion doch nichts verändert hat (Klick ohne Ziehen) — samt
+   * „Wiederholen“ und „ungespeichert“ von davor, als hätte es den Klick nicht gegeben.
+   */
   dropCheckpoint() {
     this.undoStack.pop();
+    if (this.beforeCheckpoint) {
+      this.redoStack = this.beforeCheckpoint.redo;
+      this.dirty = this.beforeCheckpoint.dirty;
+    }
+    this.beforeCheckpoint = null;
     this.refreshUndo();
+  }
+  /**
+   * Am Ende einer Geste: Hat sie nichts verändert (Klick auf einen Griff ohne Ziehen, leerer Text), den Checkpoint
+   * wieder verwerfen. Sonst täte das erste Strg+Z danach scheinbar nichts.
+   */
+  settleCheckpoint() {
+    const last = this.undoStack.at(-1);
+    if (last && sameSnapshot(last, this.snap())) this.dropCheckpoint();
   }
   private snap(): Snapshot {
     return { annotations: this.annotations.map((a) => ({ ...a })), crop: this.crop, frame: this.frame };
   }
   undo() {
+    const now = this.snap();
+    // Schritte, die nichts verändert haben, überspringen — Strg+Z tut immer etwas Sichtbares.
+    while (this.undoStack.length > 0 && sameSnapshot(this.undoStack.at(-1)!, now)) this.undoStack.pop();
     const s = this.undoStack.pop();
-    if (!s) return;
-    this.redoStack.push(this.snap());
+    if (!s) {
+      this.refreshUndo();
+      return;
+    }
+    this.beforeCheckpoint = null;
+    this.redoStack.push(now);
     this.restore(s);
   }
   redo() {
     const s = this.redoStack.pop();
     if (!s) return;
+    this.beforeCheckpoint = null;
     this.undoStack.push(this.snap());
     this.restore(s);
   }
@@ -269,7 +403,7 @@ export class EditorModel {
     this.color = c;
     void api.setEditorPrefs({ color: c });
     const sel = this.selected;
-    if (sel && sel.kind !== "redact") {
+    if (sel && sel.kind !== "redact" && !sameColor(sel.color, c)) {
       this.checkpoint();
       this.update(sel.id, (a) => (a.color = c));
     }
@@ -279,7 +413,7 @@ export class EditorModel {
     this.size = s;
     void api.setEditorPrefs({ size: s });
     const sel = this.selected;
-    if (sel && sel.kind !== "redact" && sel.kind !== "highlight") {
+    if (sel && sel.kind !== "redact" && sel.kind !== "highlight" && sel.size !== s) {
       this.checkpoint();
       this.update(sel.id, (a) => (a.size = s));
     }
@@ -289,7 +423,7 @@ export class EditorModel {
     this.redactStyle = style;
     void api.setSettings({ redactStyle: style });
     const sel = this.selected;
-    if (sel?.kind === "redact") {
+    if (sel?.kind === "redact" && sel.redactStyle !== style) {
       this.checkpoint();
       this.update(sel.id, (a) => (a.redactStyle = style));
     }
@@ -298,7 +432,7 @@ export class EditorModel {
   setFilled(v: boolean) {
     this.filled = v;
     const sel = this.selected;
-    if (sel && (sel.kind === "rectangle" || sel.kind === "ellipse")) {
+    if (sel && (sel.kind === "rectangle" || sel.kind === "ellipse") && sel.filled !== v) {
       this.checkpoint();
       this.update(sel.id, (a) => (a.filled = v));
     }
@@ -345,18 +479,18 @@ export class EditorModel {
   // ---- Auto-Zensur
   async autoRedact() {
     if (this.busy) return;
-    this.busy = "Suche nach sensiblen Daten …";
-    this.notify();
-    let findings: Awaited<ReturnType<typeof api.editorDetect>> = [];
+    const job = this.begin("Suche nach sensiblen Daten …");
     try {
-      findings = (await api.editorDetect(this.item.id, this.settings.autoRedactKinds)) ?? [];
-    } catch (e) {
-      // Texterkennung fehlt oder scheitert: sagen, statt die Anzeige „Suche …“ stehen zu lassen.
-      this.busy = null;
-      this.showToast(`Auto-Zensur nicht möglich: ${e instanceof Error ? e.message : String(e)}`);
-      return;
+      this.applyFindings((await api.editorDetect(this.item.id, this.settings.autoRedactKinds)) ?? []);
+    } catch {
+      // „Nichts Sensibles gefunden“ wäre hier falsch und gefährlich.
+      this.failures++;
+      this.showToast("Text nicht lesbar – bitte von Hand zensieren", true);
     }
-    this.busy = null;
+    // Erst wenn die Balken im Bild sind: Darauf warten Kopieren, Speichern und Schließen.
+    this.end(job);
+  }
+  private applyFindings(findings: Awaited<ReturnType<typeof api.editorDetect>>) {
     const existing = this.annotations.filter((a) => a.kind === "redact").map(annotationRect);
     const fresh = findings.filter((f) => !existing.some((e) => area(intersection(e, f.rect)) > area(f.rect) * 0.6));
     if (fresh.length === 0) {
@@ -376,8 +510,9 @@ export class EditorModel {
     this.showToast(`${fresh.length} Stelle${fresh.length === 1 ? "" : "n"} zensiert · ${kinds}`);
   }
 
-  showToast(text: string) {
+  showToast(text: string, warn = false) {
     this.toast = text;
+    this.toastWarn = warn;
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => {
       this.toast = null;

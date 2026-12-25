@@ -22,6 +22,7 @@ use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Once;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use knips_core::RgbaImage;
@@ -90,12 +91,14 @@ const WM_KNIPS_CANCEL: u32 = WM_APP + 1;
 
 /// Auswahl-Overlay über allen Monitoren mit Standbild. Kehrt sofort zurück; `on_done` kommt
 /// genau einmal aus dem Overlay-Thread. Ziehen = Bereich (Umschalt = Quadrat), Leertaste =
-/// Fenstermodus, Eingabe = ganzer Bildschirm, Esc/Rechtsklick = Abbruch.
+/// Fenstermodus, Eingabe = ganzer Bildschirm, Esc/Rechtsklick = Abbruch. `guard`: So lange nach dem
+/// Erscheinen wirken Klick und Eingabe noch nicht (Overlay per Link, `CaptureSource::arm_delay`).
 pub fn present(
     frozen: Vec<Frozen>,
     windows: Vec<WindowInfo>,
     purpose: Purpose,
     window_mode: bool,
+    guard: Duration,
     on_done: Box<dyn FnOnce(Selection) + Send>,
 ) -> Result<()> {
     if frozen.is_empty() {
@@ -106,7 +109,7 @@ pub fn present(
     }
     CANCEL_REQ.store(false, Ordering::Release);
     let spawned = std::thread::Builder::new().name("knips-overlay".into()).spawn(move || {
-        overlay_thread(frozen, windows, purpose, window_mode, on_done);
+        overlay_thread(frozen, windows, purpose, window_mode, guard, on_done);
     });
     if let Err(e) = spawned {
         ACTIVE.store(false, Ordering::Release);
@@ -291,6 +294,8 @@ struct Overlay {
     dragging: bool,
     /// Zeiger, global, px.
     mouse: (i32, i32),
+    /// Ab wann Klick und Eingabe wirken (Overlay per Link); `None` = sofort.
+    armed_at: Option<Instant>,
     result: Option<Selection>,
 }
 
@@ -369,7 +374,16 @@ impl Overlay {
         self.refresh_all();
     }
 
-    fn on_down(&mut self, i: usize, x: i32, y: i32) {
+    /// Schutzzeit vorbei? Vorher könnten Klick und Eingabe noch für eine andere App gedacht gewesen sein.
+    fn armed(&self) -> bool {
+        self.armed_at.is_none_or(|t| Instant::now() >= t)
+    }
+
+    /// Taste gedrückt: Ziehen beginnt. `false`: Die Schutzzeit läuft noch, der Klick zählt nicht.
+    fn on_down(&mut self, i: usize, x: i32, y: i32) -> bool {
+        if !self.armed() {
+            return false;
+        }
         let r = self.mons[i].frozen.monitor.rect;
         self.mouse = (r.x + x, r.y + y);
         let m = &mut self.mons[i];
@@ -377,6 +391,7 @@ impl Overlay {
         m.selection = None;
         self.dragging = true;
         self.refresh_all();
+        true
     }
 
     /// Loslassen. `Some` = Auswahl fertig.
@@ -428,7 +443,11 @@ impl Overlay {
             return None;
         }
         if vk == VK_RETURN.0 {
-            // Enter und Num-Enter: ganzer Bildschirm unter dem Zeiger
+            // Enter und Num-Enter: ganzer Bildschirm unter dem Zeiger. Nur ein frischer Druck zählt — eine Taste,
+            // die beim Erscheinen schon unten war, wiederholt sich nur.
+            if repeat || !self.armed() {
+                return None;
+            }
             self.mouse = cursor;
             let m = self
                 .mons
@@ -468,7 +487,14 @@ impl Drop for ActiveGuard {
     }
 }
 
-fn overlay_thread(frozen: Vec<Frozen>, windows: Vec<WindowInfo>, purpose: Purpose, window_mode: bool, on_done: Box<dyn FnOnce(Selection) + Send>) {
+fn overlay_thread(
+    frozen: Vec<Frozen>,
+    windows: Vec<WindowInfo>,
+    purpose: Purpose,
+    window_mode: bool,
+    arm_delay: Duration,
+    on_done: Box<dyn FnOnce(Selection) + Send>,
+) {
     let guard = ActiveGuard(true);
     RIGHT_DOWN.store(false, Ordering::Release);
     unsafe {
@@ -491,6 +517,10 @@ fn overlay_thread(frozen: Vec<Frozen>, windows: Vec<WindowInfo>, purpose: Purpos
     unsafe {
         THREAD_ID.store(GetCurrentThreadId(), Ordering::Release);
         activate_under_cursor();
+        // Die Schutzzeit läuft ab dem Moment, in dem das Overlay zu sehen ist und die Tasten bekommt.
+        if !arm_delay.is_zero() {
+            with_ov(|ov| ov.armed_at = Some(Instant::now() + arm_delay));
+        }
         if CANCEL_REQ.load(Ordering::Acquire) {
             finish(Selection::Cancelled);
         }
@@ -561,7 +591,7 @@ unsafe fn create_overlay(frozen: Vec<Frozen>, windows: Vec<WindowInfo>, purpose:
         let rects = window_rects(&windows);
         let mouse = cursor_pos();
         let hinst = instance();
-        let mut ov = Overlay { facs, mons: Vec::new(), windows, rects, purpose, window_mode, dragging: false, mouse, result: None };
+        let mut ov = Overlay { facs, mons: Vec::new(), windows, rects, purpose, window_mode, dragging: false, mouse, armed_at: None, result: None };
 
         for f in frozen {
             let r = f.monitor.rect;
@@ -788,12 +818,10 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = lp_xy(lp);
-                with_ov(|ov| {
-                    if let Some(i) = ov.index(hwnd) {
-                        ov.on_down(i, x, y);
-                    }
-                });
-                SetCapture(hwnd);
+                let started = with_ov(|ov| ov.index(hwnd).is_some_and(|i| ov.on_down(i, x, y)));
+                if started == Some(true) {
+                    SetCapture(hwnd);
+                }
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
@@ -846,6 +874,13 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT
             }
             // Feste Größe: Skalierungswechsel während der Auswahl nicht nachziehen.
             WM_DPICHANGED => Some(LRESULT(0)),
+            // Bildschirm an- oder abgesteckt, Auflösung geändert: Standbild und Fenster passen nicht mehr
+            // (wie `screensChanged` auf dem Mac) — abbrechen, statt einen falschen Ausschnitt zu liefern.
+            WM_DISPLAYCHANGE => {
+                log::info!("Overlay: Bildschirme geändert, Auswahl abgebrochen");
+                finish(Selection::Cancelled);
+                Some(LRESULT(0))
+            }
             _ => None,
         }
     }

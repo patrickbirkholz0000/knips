@@ -11,7 +11,6 @@ import { EditorModel, REDACT_STYLES, REDACT_TITLE, TOOLS, TOOL_KEY, TOOL_KIND, T
 import { PALETTE, STROKE_SIZES, STROKE_TITLE, rgbaCss, sameColor } from "./renderer";
 
 export interface EditorActions {
-  save: () => void;
   done: () => void;
   copy: () => void;
   copyText: () => void;
@@ -210,7 +209,7 @@ export function Toolbar({ model, actions, showAutoRedact }: { model: EditorModel
           <FrameButton model={model} />
           <IconButton icon={<Pin {...ICON} />} title="Anpinnen (schwebt über allen Fenstern)" onClick={actions.pin} />
         </div>
-        <button className="kc-btn kc-btn--secondary ed-copy-text" title="Text kopieren — zensierte Wörter werden zu █" onClick={actions.copyText}>
+        <button className="kc-btn kc-btn--secondary ed-copy-text" title="Text kopieren – ohne Zensiertes und Weggeschnittenes" onClick={actions.copyText}>
           <ScanText size={15} strokeWidth={2} />
           <span className="ed-label-text">Text kopieren</span>
         </button>

@@ -1,7 +1,7 @@
 // Bild-Editor (Fenster `#/editor/<itemId>?tool=redact`): Port von EditorWindow.swift, Aussehen nach docs/design.md.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CircleCheck, Minus, Plus } from "lucide-react";
-import { api, events, fileUrl, inTauri, itemTitle } from "../shared/ipc";
+import { CircleAlert, CircleCheck, Minus, Plus } from "lucide-react";
+import { api, fileUrl, inTauri, itemTitle } from "../shared/ipc";
 import { useBootstrap } from "../shared/hooks";
 import { outputFactor, type EditorSession, type EditorTool, type Settings } from "../shared/types";
 import { CanvasController } from "./canvas";
@@ -12,7 +12,22 @@ import { EditorModel, TOOL_KIND, useModel } from "./model";
 import { render, type BaseImage } from "./renderer";
 import { Toolbar, type EditorActions } from "./Toolbar";
 
-type Action = "save" | "copy" | "pin" | "done";
+/** Was Rust mit dem gerenderten Bild tun soll. */
+type Commit = "save" | "copy" | "pin" | "done";
+
+/** Aktionen, die das fertige Bild hinausgeben oder das Fenster schließen — sie warten auf laufende Zensur. */
+type Action = Commit | "copyText" | "reveal" | "close";
+
+/** Steht neben „Suche nach sensiblen Daten …“, solange die Aktion darauf wartet. */
+const NOTE: Record<Action, string> = {
+  save: "wird danach gespeichert",
+  reveal: "wird danach gespeichert",
+  done: "wird danach gespeichert und geschlossen",
+  close: "wird danach gespeichert und geschlossen",
+  copy: "wird danach kopiert",
+  copyText: "Text wird danach kopiert",
+  pin: "wird danach angepinnt",
+};
 
 async function loadImage(path: string): Promise<BaseImage> {
   const load = (cors: boolean) =>
@@ -74,18 +89,20 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   /** Speichern/Kopieren, die noch nicht bei Rust angekommen und beantwortet sind. Solange darf das Fenster nicht zugehen. */
   const inFlight = useRef(0);
+  /** Schon angeforderte Aktionen, die auf die laufende Zensur warten. */
+  const waiting = useRef<Action[]>([]);
   const item = model.item;
 
-  // Rendern in voller Auflösung → Rust (speichern / kopieren / anpinnen / fertig).
-  const commit = useCallback(
-    (action: Action) => {
+  // Rendern in voller Auflösung → Rust. Ein Auftrag nach dem anderen.
+  const send = useCallback(
+    <T,>(to: (canvas: HTMLCanvasElement, rgba: Uint8Array) => Promise<T>): Promise<T> => {
       const run = async () => {
         model.commitPendingEdits();
         const doc = model.document;
         await api.editorStage(item.id, doc);
         const canvas = render(model.base, doc, model.scale, model.effects);
         const data = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
-        return api.editorCommit(item.id, action, canvas.width, canvas.height, new Uint8Array(data.data.buffer));
+        return to(canvas, new Uint8Array(data.data.buffer));
       };
       inFlight.current += 1;
       const p = saving.current.then(run, run).finally(() => {
@@ -96,6 +113,8 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
     },
     [model, item.id],
   );
+  /** Speichern / kopieren / anpinnen / fertig. */
+  const commit = useCallback((action: Commit) => send((c, rgba) => api.editorCommit(item.id, action, c.width, c.height, rgba)), [send, item.id]);
 
   const closeWindow = useCallback(async () => {
     if (inTauri) {
@@ -105,7 +124,7 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
   }, []);
 
   const persist = useCallback(
-    async (action: Action = "save") => {
+    async (action: Commit = "save") => {
       const was = model.dirty;
       model.dirty = false;
       try {
@@ -113,20 +132,18 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
       } catch (e) {
         // Rust zeigt den Grund in einem Dialog; die Datei im Ablageordner hat noch den alten Stand.
         model.dirty = was;
-        model.showToast("Nicht gespeichert – Datei im Ablageordner unverändert");
+        model.showToast("Nicht gespeichert – Datei im Ablageordner unverändert", true);
         throw e;
       }
     },
     [model, commit],
   );
 
-  const actions: EditorActions = {
+  const run: Record<Action, () => void> = {
     save: () => {
-      model.commitPendingEdits();
       if (model.dirty) void persist("save").then(() => model.showToast("Gespeichert"), () => {});
     },
     done: () => {
-      model.commitPendingEdits();
       // „Fertig“ läuft schon (Doppelklick, gehaltene Taste): nichts weiter.
       if (closing.current) return;
       if (model.dirty) {
@@ -142,50 +159,79 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
         });
       } else void closeWindow();
     },
+    close: () => void closeWindow(), // speichert bei Änderungen (`onCloseRequested`)
     copy: () => {
-      model.commitPendingEdits();
       const was = model.dirty;
       model.dirty = false;
       commit("copy").then(
         () => model.showToast("In die Zwischenablage kopiert"),
         (e) => {
+          const reason = String(e);
+          // „Nicht kopiert“: Die Zwischenablage war belegt, gespeichert ist das Bild trotzdem.
+          if (reason.includes("Nicht kopiert")) {
+            model.showToast("Nicht kopiert – die Zwischenablage ist gerade belegt", true);
+            return;
+          }
           model.dirty = was;
           // „Nicht gespeichert“: kopiert ist das Bild trotzdem, nur die Datei ist nicht aktualisiert.
-          model.showToast(String(e).includes("Nicht gespeichert") ? "Kopiert, aber nicht gespeichert" : "Kopieren fehlgeschlagen");
+          model.showToast(reason.includes("Nicht gespeichert") ? "Kopiert, aber nicht gespeichert" : "Kopieren fehlgeschlagen", true);
         },
       );
     },
+    // Texterkennung auf dem fertigen Bild (Zuschnitt, Zensur, gefüllte Formen), wie auf der Karte: Was verdeckt oder
+    // weggeschnitten ist, kommt so nie mit.
     copyText: () => {
-      model.commitPendingEdits();
-      void (async () => {
-        await model.waitForText();
-        const text = model.visibleText();
-        if (!text) {
-          model.showToast("Kein Text gefunden");
-          void api.hud({ text: "Kein Text gefunden", icon: "search" });
-          return;
-        }
-        await api.clipboardText(text);
-        const n = text.split("\n").length;
-        const msg = `Text kopiert · ${n} Zeile${n === 1 ? "" : "n"}`;
-        model.showToast(msg);
-        void api.hud({ text: msg, icon: "text" });
-      })();
+      send((c, rgba) => api.editorCopyText(item.id, c.width, c.height, rgba)).then(
+        (n) => (n === 0 ? model.showToast("Kein Text gefunden", true) : model.showToast(`Text kopiert · ${n} Zeile${n === 1 ? "" : "n"}`)),
+        (e) => model.showToast(String(e).includes("Zwischenablage") ? "Nicht kopiert – die Zwischenablage ist gerade belegt" : "Text nicht lesbar – Texterkennung fehlgeschlagen", true),
+      );
     },
-    pin: () => {
-      model.commitPendingEdits();
-      void commit("pin").catch(() => model.showToast("Anpinnen fehlgeschlagen"));
+    pin: () => void commit("pin").catch(() => model.showToast("Anpinnen fehlgeschlagen", true)),
+    reveal: () => {
+      // „Im Explorer zeigen“
+      const saved = model.dirty ? persist("save").catch(() => {}) : Promise.resolve();
+      void saved.then(() => api.itemReveal(item.id));
     },
   };
-  const actionsRef = useRef(actions);
-  actionsRef.current = actions;
+  const runRef = useRef(run);
+  runRef.current = run;
 
+  /**
+   * Läuft noch eine Zensur (Auto-Zensur, Klick auf Text), kommt die Aktion erst danach an die Reihe. Sonst gingen die
+   * gerade gesuchten Stellen unverdeckt in die Datei oder die Zwischenablage.
+   */
+  const perform = useCallback(
+    (action: Action) => {
+      model.commitPendingEdits();
+      if (!model.isCensoring) {
+        runRef.current[action]();
+        return;
+      }
+      if (waiting.current.includes(action)) return;
+      waiting.current = [...waiting.current, action];
+      model.setBusyNote(NOTE[action]);
+      void model.waitUntilCensored().then((censored) => {
+        waiting.current = waiting.current.filter((a) => a !== action);
+        if (waiting.current.length === 0) model.setBusyNote(null);
+        // Auto-Zensur gescheitert: Das Bild ist noch unzensiert. Wer es so will, drückt noch einmal.
+        if (censored) runRef.current[action]();
+      });
+    },
+    [model],
+  );
+
+  const actions: EditorActions = {
+    done: () => perform("done"),
+    copy: () => perform("copy"),
+    copyText: () => perform("copyText"),
+    pin: () => perform("pin"),
+  };
   // Canvas
   useEffect(() => {
-    const c = new CanvasController(canvasRef.current!, stageRef.current!, model, { close: () => void closeWindow() }, sheetRef.current);
+    const c = new CanvasController(canvasRef.current!, stageRef.current!, model, { close: () => perform("close") }, sheetRef.current);
     controller.current = c;
     return () => c.dispose();
-  }, [model, closeWindow]);
+  }, [model, perform]);
 
   // Fenstertitel
   useEffect(() => {
@@ -213,6 +259,12 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
         }
         if (closing.current) return;
         model.commitPendingEdits();
+        if (model.isCensoring) {
+          // Gesuchte Stellen sind noch nicht verdeckt: erst danach speichern und schließen.
+          e.preventDefault();
+          perform("close");
+          return;
+        }
         if (!model.dirty) return;
         e.preventDefault();
         closing.current = true;
@@ -226,15 +278,7 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
       });
     });
     return () => off?.();
-  }, [model, persist]);
-
-  // Speicheranforderung aus Rust (z. B. Schließen über die Taskleiste)
-  useEffect(() => {
-    const off = events.editorSaveRequest((rid) => {
-      if (rid === item.id && model.dirty) void persist("save").catch(() => {});
-    });
-    return () => void off.then((f) => f());
-  }, [model, item.id, persist]);
+  }, [model, persist, perform]);
 
   // Tastenkürzel mit Strg
   useEffect(() => {
@@ -243,25 +287,22 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
       if (t?.tagName === "INPUT") return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = e.key.toLowerCase();
-      const a = actionsRef.current;
       // Gehaltene Taste: Widerrufen/Wiederholen dürfen sich wiederholen, Kopieren, Speichern und „Fertig“ nicht.
       if (e.repeat && k !== "z" && k !== "y") {
-        if (k === "c" || k === "s" || k === "enter" || (k === "e" && e.shiftKey)) e.preventDefault();
+        if (k === "c" || k === "s" || k === "w" || k === "enter" || (k === "e" && e.shiftKey)) e.preventDefault();
         return;
       }
       if (k === "z") { e.preventDefault(); e.shiftKey ? model.redo() : model.undo(); }
       else if (k === "y") { e.preventDefault(); model.redo(); }
-      else if (k === "c") { e.preventDefault(); a.copy(); }
-      else if (k === "s") { e.preventDefault(); a.save(); }
-      else if (k === "enter") { e.preventDefault(); a.done(); }
-      else if (k === "e" && e.shiftKey) {
-        e.preventDefault(); // „Im Explorer zeigen“
-        void persist("save").catch(() => {}).then(() => api.itemReveal(item.id));
-      }
+      else if (k === "c") { e.preventDefault(); perform("copy"); }
+      else if (k === "s") { e.preventDefault(); perform("save"); }
+      else if (k === "w") { e.preventDefault(); perform("close"); }
+      else if (k === "enter") { e.preventDefault(); perform("done"); }
+      else if (k === "e" && e.shiftKey) { e.preventDefault(); perform("reveal"); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [model, item.id, persist]);
+  }, [model, perform]);
 
   const c = controller.current;
   // Maße des Ergebnisses (wie `render`: Zuschnitt plus Rahmen), in der Größe der Ausgabe. Das Format folgt der Datei.
@@ -278,9 +319,15 @@ function EditorView({ model, settings }: { model: EditorModel; settings: Setting
         <canvas ref={canvasRef} />
         <div className="ed-pill-slot">
           {model.busy ? (
-            <div className="kc-pill ed-pill"><span className="kc-spin" />{model.busy}</div>
+            <div className="kc-pill ed-pill" role="status">
+              <span className="kc-spin" />
+              {model.busyNote ? `${model.busy} · ${model.busyNote}` : model.busy}
+            </div>
           ) : model.toast ? (
-            <div className="kc-pill ed-pill" key={model.toast}><CircleCheck className="kc-ok" size={16} strokeWidth={2} />{model.toast}</div>
+            <div className="kc-pill ed-pill" key={model.toast} role={model.toastWarn ? "alert" : "status"}>
+              {model.toastWarn ? <CircleAlert className="kc-err" size={16} strokeWidth={2} /> : <CircleCheck className="kc-ok" size={16} strokeWidth={2} />}
+              {model.toast}
+            </div>
           ) : null}
         </div>
       </div>

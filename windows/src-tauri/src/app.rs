@@ -316,7 +316,9 @@ pub fn setup(app: &AppHandle) -> anyhow::Result<()> {
 /// Link zweimal (Menü auf und gleich wieder zu, zwei Pins, zwei Aufnahmen).
 pub fn second_instance(app: &AppHandle, argv: &[String]) {
     use tauri_plugin_deep_link::DeepLinkExt;
-    app.deep_link().handle_cli_arguments(argv.iter());
+    // Solange dieser Aufruf läuft, wartet der zweite Start noch: Nur jetzt lässt sich sein Auslöser bestimmen.
+    let sender = if argv.iter().any(|a| a.starts_with("knips://")) { knips_platform::system::second_start_sender() } else { None };
+    knips().links.with_sender(sender, || app.deep_link().handle_cli_arguments(argv.iter()));
 }
 
 /// Erster Start mit `knips://…` als Argument. Das Deep-Link-Plugin meldet das Argument schon beim eigenen
@@ -324,7 +326,7 @@ pub fn second_instance(app: &AppHandle, argv: &[String]) {
 /// (Selbsttest `links` startet Knips dafür mit `knips://pin`).
 pub fn first_start(args: &[String]) {
     for arg in args.iter().skip(1).filter(|a| a.starts_with("knips://")) {
-        handle_url(arg);
+        knips().links.with_sender(knips_platform::system::own_sender(), || handle_url(arg));
     }
 }
 
@@ -375,7 +377,7 @@ fn housekeeping() -> (usize, usize) {
 /// (`links.rs`).
 pub fn handle_url(url: &str) {
     let k = knips();
-    if k.links.run(url, true) {
+    if k.links.run(url, knips_core::links::CaptureSource::Link) {
         return;
     }
     #[cfg(feature = "dev")]

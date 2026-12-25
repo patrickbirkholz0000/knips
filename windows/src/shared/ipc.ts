@@ -17,6 +17,7 @@ import type {
   HotkeyRecorded,
   HudMessage,
   ImageDocument,
+  LinkInfo,
   PinInfo,
   Progress,
   Rect,
@@ -148,8 +149,6 @@ export const api = {
   /** Bereit-Check: Ablageordner vorhanden oder anlegbar (Ort darüber erreichbar)? */
   saveFolderOk: () => call<boolean>("save_folder_ok"),
   purgeOriginals: () => call<void>("purge_originals"),
-  clipboardText: (text: string) => call<void>("clipboard_text", { text }),
-  hud: (message: HudMessage) => call<void>("hud", { message }),
 
   // Karten unten links
   getCards: () => call<CardsState>("get_cards"),
@@ -171,7 +170,7 @@ export const api = {
 
   // Bild-Editor
   editorOpen: (id: string) => call<EditorSession>("editor_open", { id }),
-  /** Erkannte Zeilen des Originals (Hintergrund; für schlaue Balken und „Text kopieren“). */
+  /** Erkannte Zeilen des Originals (Hintergrund; für schlaue Balken). Wirft, wenn die Texterkennung nicht läuft. */
   editorTextLines: (id: string) => call<TextLine[]>("editor_text_lines", { id }),
   editorDetect: (id: string, kinds: SensitiveKind[]) => call<Finding[]>("editor_detect", { id, kinds }),
   /** Bearbeitungsstand vormerken; danach `editorCommit` mit den gerenderten Pixeln. */
@@ -186,6 +185,16 @@ export const api = {
       "editor_commit",
       inTauri ? (rgba as unknown as Record<string, unknown>) : { id, action, width, height, rgba },
       { headers: { "x-knips-id": id, "x-knips-action": action, "x-knips-size": `${width}x${height}` } },
+    ),
+  /**
+   * „Text kopieren“: Texterkennung auf dem gerenderten Bild (wie oben übergeben), Text in die Zwischenablage. Liefert die
+   * Zahl der Zeilen (0 = kein Text gefunden). Wirft, wenn die Texterkennung nicht läuft oder die Zwischenablage belegt ist.
+   */
+  editorCopyText: (id: string, width: number, height: number, rgba: Uint8Array) =>
+    call<number>(
+      "editor_copy_text",
+      inTauri ? (rgba as unknown as Record<string, unknown>) : { id, width, height, rgba },
+      { headers: { "x-knips-id": id, "x-knips-size": `${width}x${height}` } },
     ),
 
   // Video-Editor
@@ -224,11 +233,13 @@ export const api = {
    * false: noch nicht sichtbar, gleich noch einmal fragen.
    */
   linkConfirmShown: () => call<boolean>("link_confirm_shown"),
+  /** Inhalt der Rückfrage in diesem Fenster: Absender des Links (falls bekannt), erkannter Text. */
+  linkConfirmInfo: () => call<LinkInfo>("link_confirm_info"),
   /**
-   * „Aufnehmen“ (`approved`) oder „Abbrechen“; „Nicht mehr fragen“ zählt nur mit „Aufnehmen“. Gilt nur aus dem
-   * Fenster der Rückfrage. Liefert false, wenn nichts passiert ist (Schutzzeit läuft noch). Schließt das Fenster.
+   * „Aufnehmen“/„Kopieren“ (`approved`) oder „Abbrechen“. Gilt nur aus dem Fenster der Rückfrage. Liefert false,
+   * wenn nichts passiert ist (Schutzzeit läuft noch). Schließt das Fenster.
    */
-  linkConfirmDecide: (approved: boolean, dontAskAgain: boolean) => call<boolean>("link_confirm_decide", { approved, dontAskAgain }),
+  linkConfirmDecide: (approved: boolean) => call<boolean>("link_confirm_decide", { approved }),
 };
 
 // ---------------------------------------------------------------- Ereignisse
@@ -247,7 +258,6 @@ export const events = {
   /** Menü wurde geöffnet (Zuletzt-Liste neu laden, Hover zurücksetzen). */
   menuOpened: (fn: () => void) => on<null>("menu-opened", () => fn()),
   /** Editor soll speichern (z. B. Fenster schließen über die Taskleiste). */
-  editorSaveRequest: (fn: (id: string) => void) => on<string>("editor-save-request", fn),
 };
 
 export type { Annotation };

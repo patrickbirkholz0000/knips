@@ -36,7 +36,7 @@ mod update;
 mod video;
 mod wm;
 
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{RunEvent, WindowEvent};
 
 fn main() {
     crash::install_panic_hook();
@@ -129,8 +129,6 @@ fn run(args: Vec<String>) {
             commands::storage_size,
             commands::save_folder_ok,
             commands::purge_originals,
-            commands::clipboard_text,
-            commands::hud,
             commands::get_cards,
             commands::cards_hover,
             commands::cards_dismiss,
@@ -147,6 +145,7 @@ fn run(args: Vec<String>) {
             commands::editor_detect,
             commands::editor_stage,
             commands::editor_commit,
+            commands::editor_copy_text,
             commands::video_open,
             commands::video_thumbnails,
             commands::video_detect,
@@ -158,6 +157,7 @@ fn run(args: Vec<String>) {
             commands::telemetry_count,
             commands::update_check,
             commands::update_install,
+            commands::link_confirm_info,
             commands::link_confirm_shown,
             commands::link_confirm_decide,
             #[cfg(feature = "dev")]
@@ -168,13 +168,12 @@ fn run(args: Vec<String>) {
         .build(context)
         .expect("Knips konnte nicht starten");
 
-    app.run(|handle, event| match event {
+    app.run(|_, event| match event {
         // Menüleisten-App: ohne offene Fenster weiterlaufen; nur „Beenden“ beendet.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
         RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => app::on_window_destroyed(&label),
-        RunEvent::Exit => {
-            let _ = handle.webview_windows();
-        }
+        // Ein kopiertes Bild liefert Knips erst beim Einfügen. Nach dem Ende gäbe es niemanden mehr, der das tut.
+        RunEvent::Exit => knips_platform::clipboard::flush(),
         _ => {}
     });
 }

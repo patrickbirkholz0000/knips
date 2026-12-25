@@ -12,6 +12,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+    VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, PostMessageW, PostQuitMessage,
@@ -42,7 +43,7 @@ pub fn drag(from: (i32, i32), to: (i32, i32), shift: bool) {
     move_to(from.0, from.1);
     std::thread::sleep(Duration::from_millis(80));
     if shift {
-        crate::win::hotkeys::press_modifier(true);
+        hold(VK_SHIFT.0 as u32, true);
     }
     mouse(MOUSEEVENTF_LEFTDOWN);
     for i in 1..=12 {
@@ -52,7 +53,7 @@ pub fn drag(from: (i32, i32), to: (i32, i32), shift: bool) {
     std::thread::sleep(Duration::from_millis(60));
     mouse(MOUSEEVENTF_LEFTUP);
     if shift {
-        crate::win::hotkeys::press_modifier(false);
+        hold(VK_SHIFT.0 as u32, false);
     }
 }
 
@@ -67,6 +68,11 @@ pub fn click(x: i32, y: i32) {
 /// Taste (Virtual-Key) mit Modifier-Bits drücken und loslassen.
 pub fn key(vk: u32, mods: u32) {
     crate::win::hotkeys::simulate(KeyCombo::new(vk, mods));
+}
+
+/// Taste nur drücken (`down`) oder nur loslassen. Mehrmals drücken ohne Loslassen = gehaltene Taste.
+pub fn hold(vk: u32, down: bool) {
+    crate::win::hotkeys::press(vk as u16, down);
 }
 
 // ---------------------------------------------------------------- Testfläche

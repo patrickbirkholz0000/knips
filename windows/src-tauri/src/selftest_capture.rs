@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use knips_core::geometry::IRect;
 use knips_core::imageops::{self, Brightness};
+use knips_core::links::CaptureSource;
 use knips_core::model::ImageFormat;
 use knips_core::settings::HotkeyAction;
 use knips_core::RgbaImage;
@@ -137,7 +138,7 @@ pub fn sharing(app: &AppHandle, out: &Path) -> Result<()> {
 
     // Fenster aller Arten: Einstellungen, Karte (nach einer Aufnahme), Pin, Menü (vorgewärmt), Einblendung, Leisten.
     crate::commands::show_settings(app, Some("privacy".into()));
-    k.coordinator.finish(knips_platform::sample::sample_image(640, 400, 1.0), 1.0, &m);
+    k.coordinator.finish(knips_platform::sample::sample_image(640, 400, 1.0), 1.0, &m, CaptureSource::User);
     k.pins.pin(Arc::new(knips_platform::sample::sample_image(320, 200, 1.0)), 1.0)?;
     k.hud.show("Test", "check");
     for (label, route, size) in [(crate::recording::CONTROLS, "rec-controls", (246.0, 44.0)), (crate::recording::COUNTDOWN, "rec-countdown", (150.0, 176.0)), (crate::scroll::PANEL, "scroll-controls", (380.0, 48.0))] {
@@ -317,7 +318,7 @@ pub fn sharing(app: &AppHandle, out: &Path) -> Result<()> {
     k.settings.update(|s| s.recording_countdown = true);
     crate::menu::show(app, Some((m.work.right() - 200, m.work.bottom() + 10)));
     std::thread::sleep(Duration::from_millis(800));
-    k.recording.begin(m.clone(), IRect::new(m.rect.width / 4, m.rect.height / 4, m.rect.width / 2, m.rect.height / 2));
+    k.recording.begin(m.clone(), IRect::new(m.rect.width / 4, m.rect.height / 4, m.rect.width / 2, m.rect.height / 2), CaptureSource::User);
     std::thread::sleep(Duration::from_millis(800));
     check("Countdown läuft", k.recording.is_busy());
     check("Karten ausgeblendet", !cards_visible() && k.cards.is_suspended());

@@ -121,7 +121,6 @@ console.log("Toast Kopieren:", await toast());
 await page.click('button[title^="Text kopieren"]');
 await page.waitForTimeout(500);
 console.log("Toast Text:", await toast());
-console.log("Zwischenablage:", JSON.stringify(await page.evaluate(() => window.__clipboardText)));
 console.log("Commits:", JSON.stringify(await page.evaluate(() => window.__commits)));
 await shot("14-toast");
 await browser.close();

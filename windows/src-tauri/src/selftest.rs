@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use knips_core::geometry::{IRect, Rect};
-use knips_core::links::Immediate;
+use knips_core::links::{CaptureSource, Immediate, Prompt};
 use knips_core::model::{Annotation, AnnotationKind, ImageDocument, ImageFormat, RedactStyle, SensitiveKind, VideoDocument, VideoRedaction};
 use knips_core::settings::{Appearance, HotkeyAction};
 use knips_core::{imageops, sensitive, textlayout, tracker, videodetect, RgbaImage};
@@ -44,9 +44,9 @@ const WINDOW_TESTS: [&str; 9] = ["ui", "render", "links", "nomedia", "oldwin", "
 fn start_link_result() -> Result<()> {
     std::thread::sleep(Duration::from_millis(2000));
     let calls = START_CALLS.lock().clone();
-    println!("Erststart mit knips://pin → {calls:?}");
-    if calls != [HotkeyAction::PinClipboard] {
-        bail!("Erststart: erwartet genau [PinClipboard], bekommen {calls:?}");
+    println!("Erststart mit knips://pin → {calls:?}, gestartet von {}", knips_platform::system::own_sender().unwrap_or_else(|| "unbekannt".into()));
+    if calls != [(HotkeyAction::PinClipboard, CaptureSource::Link)] {
+        bail!("Erststart: erwartet genau [PinClipboard per Link], bekommen {calls:?}");
     }
     Ok(())
 }
@@ -130,6 +130,11 @@ pub fn run(args: &[String]) -> Option<i32> {
         "clipboard" => clipboard_test(),
         "telemetry" => telemetry_test(&out),
         "storage" => storage(&out),
+        // Kindprozess von `links`: steht für einen zweiten Start von Knips.
+        "warten" => {
+            std::thread::sleep(Duration::from_secs(10));
+            Ok(())
+        }
         "firstshot-roh" => crate::selftest_capture::firstshot_raw(&out),
         other => {
             eprintln!("Unbekannter Test: {other}");
@@ -442,35 +447,39 @@ fn output(out: &Path) -> Result<()> {
     let img = imageops::load(&file)?;
     write(&img, &out.join("ausgabe-editor.png"))?;
     if ocr::available() {
-        let text = textlayout::plain_text(&ocr::recognize(&img)?, &[]);
+        let text = textlayout::plain_text(&ocr::recognize(&img)?);
         println!("Text kopieren (Karte):\n{}", text.lines().map(|l| format!("     | {l}")).collect::<Vec<_>>().join("\n"));
         if text.contains('@') {
             failures.push("E-Mail trotz Balken im Text".into());
         } else {
             println!("   ✓ keine E-Mail im kopierten Text");
         }
-        // „Text kopieren“ im Editor (Regel wie `src/editor/text.ts`): erkannt wird das Original; Zensur
-        // und Zuschnitt müssen draußen bleiben. Zuschnitt: nur die obere Hälfte, Balken über die E-Mail.
+        // „Text kopieren“ im Editor liest das fertige Bild: Balken über der E-Mail, Zuschnitt auf die obere Hälfte.
+        // Verdecktes und Weggeschnittenes darf nicht vorkommen (Wörter, die nur gestreift werden, sind lesbar).
         let lines = ocr::recognize(&image)?;
-        let crop = Rect::new(0.0, 0.0, image.width() as f64, image.height() as f64 * 0.5);
-        let editor_text = textlayout::visible_text(&lines, &[bar.rect()], Some(&crop));
+        let half = image.height() / 2;
+        let mut visible = image.clone();
+        knips_core::redact::apply(&mut visible, &[(bar.rect(), RedactStyle::Solid)], 2.0);
+        let visible = imageops::crop(&visible, IRect::new(0, 0, image.width() as i32, half as i32)).context("Zuschnitt")?;
+        let editor_text = textlayout::plain_text(&ocr::recognize(&visible)?);
         println!("Text kopieren (Editor, obere Hälfte + Balken):\n{}", editor_text.lines().map(|l| format!("     | {l}")).collect::<Vec<_>>().join("\n"));
-        let outside: Vec<&str> = lines
-            .iter()
-            .flat_map(|l| &l.words)
-            .filter(|w| w.rect.min_y() >= crop.max_y() && w.text.chars().count() >= 4)
-            .map(|w| w.text.as_str())
-            .filter(|t| editor_text.split_whitespace().any(|x| x == *t))
-            .collect();
-        let hidden_words: Vec<&str> = lines.iter().flat_map(|l| &l.words).filter(|w| w.rect.intersects(&bar.rect())).map(|w| w.text.as_str()).collect();
-        if editor_text.contains('@') || hidden_words.iter().any(|w| editor_text.split_whitespace().any(|x| x == *w)) {
-            failures.push(format!("Editor-Text enthält Zensiertes ({hidden_words:?})"));
-        } else if !outside.is_empty() {
-            failures.push(format!("Editor-Text enthält Weggeschnittenes: {outside:?}"));
+        let words = |pick: &dyn Fn(&Rect) -> bool| -> Vec<String> {
+            lines.iter().flat_map(|l| &l.words).filter(|w| w.text.chars().count() >= 4 && pick(&w.rect)).map(|w| w.text.clone()).collect()
+        };
+        let leaked = |hidden: &[String]| -> Vec<String> { hidden.iter().filter(|t| editor_text.split_whitespace().any(|x| x == t.as_str())).cloned().collect() };
+        // Wörter, die im sichtbaren Teil noch einmal stehen, sagen nichts aus.
+        let seen = words(&|r| r.max_y() <= half as f64 && bar.rect().intersection(r).area() <= 0.0);
+        let gone = |pick: &dyn Fn(&Rect) -> bool| -> Vec<String> { words(pick).into_iter().filter(|w| !seen.contains(w)).collect() };
+        let covered = gone(&|r| bar.rect().intersection(r).area() > r.area() * 0.6);
+        let outside = gone(&|r| r.min_y() >= half as f64);
+        if editor_text.contains('@') || !leaked(&covered).is_empty() {
+            failures.push(format!("Editor-Text enthält Zensiertes ({covered:?})"));
+        } else if !leaked(&outside).is_empty() {
+            failures.push(format!("Editor-Text enthält Weggeschnittenes: {:?}", leaked(&outside)));
         } else if editor_text.is_empty() {
             failures.push("Editor-Text leer".into());
         } else {
-            println!("   ✓ Editor-Text ohne Zensiertes ({} Wörter verdeckt) und ohne Weggeschnittenes", hidden_words.len());
+            println!("   ✓ Editor-Text ohne Zensiertes ({} Wörter verdeckt) und ohne Weggeschnittenes ({} Wörter)", covered.len(), outside.len());
         }
     }
 
@@ -851,18 +860,19 @@ fn perf() -> Result<()> {
 // ------------------------------------------------------------------ overlay (interaktiv)
 
 /// Das echte Auswahl-Overlay mit simulierter Maus und Tastatur: Ziehen, Umschalt-Quadrat, Esc,
-/// Eingabe, Leertaste + Fensterklick. Nur auf einem Rechner ohne Nutzer (CI) laufen lassen.
+/// Eingabe, Leertaste + Fensterklick; per Link geöffnet erst nach der Schutzzeit. Nur auf einem Rechner ohne
+/// Nutzer (CI) laufen lassen.
 fn overlay_test() -> Result<()> {
     use knips_platform::overlay::Selection;
     use knips_platform::testinput;
     let m = monitors::primary();
     let (ox, oy) = (m.rect.x, m.rect.y);
-    let run = |window_mode: bool, act: &dyn Fn()| -> Result<Selection> {
+    let run_guarded = |window_mode: bool, guard: Duration, act: &dyn Fn()| -> Result<Selection> {
         let frozen = capture::freeze(&monitors::list())?;
         let windows = capture::windows();
         let (tx, rx) = std::sync::mpsc::channel();
         let tx = parking_lot::Mutex::new(tx);
-        overlay::present(frozen, windows, Purpose::Screenshot, window_mode, Box::new(move |sel| {
+        overlay::present(frozen, windows, Purpose::Screenshot, window_mode, guard, Box::new(move |sel| {
             let _ = tx.lock().send(sel);
         }))?;
         std::thread::sleep(Duration::from_millis(900));
@@ -874,6 +884,7 @@ fn overlay_test() -> Result<()> {
         }
         Ok(sel)
     };
+    let run = |window_mode: bool, act: &dyn Fn()| run_guarded(window_mode, Duration::ZERO, act);
     let mut failures = vec![];
     let describe = |s: &Selection| match s {
         Selection::Area { rect, .. } => format!("Bereich {}×{} bei {},{}", rect.width, rect.height, rect.x, rect.y),
@@ -927,6 +938,47 @@ fn overlay_test() -> Result<()> {
         }
     } else {
         println!("Kein fremdes Fenster auf dem Hauptbildschirm — Fenstermodus übersprungen");
+    }
+    // 6. Per Link geöffnet: Eingabe und Maus zählen erst nach der Schutzzeit (hier 3 s statt 0,6 s, damit auch ein
+    // langsamer Rechner sicher davor tippt).
+    let open = std::cell::Cell::new(false);
+    let sel = run_guarded(false, Duration::from_secs(3), &|| {
+        testinput::move_to(ox + 300, oy + 300);
+        std::thread::sleep(Duration::from_millis(150));
+        testinput::key(0x0D, 0);
+        testinput::drag((ox + 200, oy + 200), (ox + 400, oy + 400), false);
+        std::thread::sleep(Duration::from_millis(300));
+        open.set(overlay::is_active());
+        std::thread::sleep(Duration::from_secs(3));
+        testinput::key(0x0D, 0);
+    })?;
+    println!("Per Link: nach früher Eingabe und frühem Ziehen {}, nach der Schutzzeit {}", if open.get() { "noch offen" } else { "schon zu" }, describe(&sel));
+    if !open.get() {
+        failures.push("Per Link: Eingabe oder Ziehen zählte vor Ende der Schutzzeit".into());
+    } else if !matches!(sel, Selection::FullScreen { .. }) {
+        failures.push("Per Link: Eingabe nach der Schutzzeit ergab nicht den ganzen Bildschirm".into());
+    }
+    // 7. Die Eingabetaste war beim Erscheinen schon unten: Wiederholungen nehmen nichts auf, erst ein neuer Druck.
+    testinput::hold(0x0D, true);
+    open.set(false);
+    let sel = run(false, &|| {
+        for _ in 0..3 {
+            testinput::hold(0x0D, true);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        open.set(overlay::is_active());
+        testinput::hold(0x0D, false);
+        std::thread::sleep(Duration::from_millis(100));
+        testinput::key(0x0D, 0);
+    });
+    testinput::hold(0x0D, false);
+    let sel = sel?;
+    println!("Gehaltene Eingabe: {}, neuer Druck {}", if open.get() { "noch offen" } else { "schon zu" }, describe(&sel));
+    if !open.get() {
+        failures.push("Gehaltene Eingabetaste nahm sofort auf".into());
+    } else if !matches!(sel, Selection::FullScreen { .. }) {
+        failures.push("Neuer Druck nach gehaltener Eingabetaste ergab nicht den ganzen Bildschirm".into());
     }
     if !failures.is_empty() {
         bail!(failures.join("; "));
@@ -1088,7 +1140,8 @@ fn clipboard_test() -> Result<()> {
     // Automatisches Kopieren nach der Aufnahme (noch unzensiert): nicht in Verlauf (Win+V) und Cloud —
     // einfügen lässt es sich trotzdem. Normales Kopieren bleibt im Verlauf.
     let img = sample::sample_image(640, 400, 1.0);
-    clipboard::set_image_private(Arc::new(crate::promise::ImagePromise::of(img, ImageFormat::Png)))?;
+    let promise = |img: &RgbaImage| Arc::new(crate::promise::ImagePromise::of(img.clone(), ImageFormat::Png));
+    clipboard::set_item_image("aufnahme-1", promise(&img), true)?;
     std::thread::sleep(Duration::from_millis(200));
     let private = clipboard::is_private();
     let pasted = clipboard::get_image().map(|b| (b.width(), b.height()));
@@ -1096,11 +1149,46 @@ fn clipboard_test() -> Result<()> {
     if !private || pasted != Some((640, 400)) {
         failures.push(format!("privates Kopieren: ausgeschlossen {private}, eingefügt {pasted:?}"));
     }
-    clipboard::set_image(Arc::new(crate::promise::ImagePromise::of(sample::sample_image(320, 200, 1.0), ImageFormat::Png)))?;
+    // Der Editor ersetzt die Aufnahme, die noch in der Zwischenablage liegt, durch die zensierte Fassung.
+    let mut censored = img.clone();
+    for y in 100..200 {
+        for x in 100..400 {
+            censored.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+        }
+    }
+    let black = |i: &Option<RgbaImage>| i.as_ref().is_some_and(|i| (i.width(), i.height()) == (640, 400) && i.get_pixel(250, 150).0[..3].iter().all(|v| *v < 8));
+    let replaced = clipboard::replace_image("aufnahme-1", promise(&censored))?;
+    let back = clipboard::get_image();
+    println!("   Aufnahme ersetzt: {replaced}, zensierte Fassung einfügbar = {}, weiter privat = {}", black(&back), clipboard::is_private());
+    if !replaced || !black(&back) || !clipboard::is_private() {
+        failures.push("Ersetzen durch die zensierte Fassung".into());
+    }
+    if clipboard::replace_image("aufnahme-2", promise(&img))? || !black(&clipboard::get_image()) {
+        failures.push("eine andere Aufnahme ersetzt den Inhalt".into());
+    }
+    // Inzwischen etwas anderes kopiert (hier: Text aus Knips selbst, dann aus einem fremden Programm) → bleibt.
+    clipboard::set_text("Knips Selbsttest äöü")?;
+    if clipboard::replace_image("aufnahme-1", promise(&img))? || clipboard::get_image().is_some() {
+        failures.push("Ersetzen verdrängt später kopierten Text".into());
+    }
+    clipboard::set_item_image("aufnahme-1", promise(&img), true)?;
+    let foreign = std::process::Command::new("cmd").args(["/c", "echo fremder Text| clip"]).status().is_ok_and(|s| s.success());
+    if !foreign {
+        println!("   (kein fremdes Programm zum Kopieren — Gegenprobe übersprungen)");
+    } else if clipboard::replace_image("aufnahme-1", promise(&img))? || clipboard::get_image().is_some() {
+        failures.push("Ersetzen verdrängt fremden Inhalt".into());
+    } else {
+        println!("   ✓ später Kopiertes bleibt (eigener Text, fremdes Programm)");
+    }
+    clipboard::set_image(promise(&sample::sample_image(320, 200, 1.0)))?;
     if clipboard::is_private() {
         failures.push("normales Kopieren ist vom Verlauf ausgeschlossen".into());
     }
-    clipboard::set_text("Knips Selbsttest äöü")?;
+    // Beim Beenden: Die Bilddaten müssen fertig in der Zwischenablage liegen, sonst wäre das Bild mit Knips weg.
+    clipboard::flush();
+    if clipboard::get_image().map(|b| (b.width(), b.height())) != Some((320, 200)) {
+        failures.push("Bild nach dem Beenden nicht mehr einfügbar".into());
+    }
     clipboard::set_files(&[std::env::temp_dir()])?;
     clipboard::set_disabled(true);
     if !failures.is_empty() {
@@ -1471,7 +1559,7 @@ fn video(out: &Path) -> Result<()> {
         let mut reader = FrameReader::open(&text_video, Some(knips_core::OCR_MAX_PIXEL))?;
         let kinds = all_kinds();
         let params = videodetect::DetectParams { start: 0.0, end: 1.9, step: 0.5, video_width: 1400.0, video_height: 880.0, style: RedactStyle::Solid, kinds: &kinds, cancel: &cancel };
-        let found = videodetect::detect(&params, &mut |t| reader.frame_at(t).ok().flatten(), &mut |img| ocr::recognize(img).unwrap_or_default(), &mut |_| {})?;
+        let found = videodetect::detect(&params, &mut |t| reader.frame_at(t).ok().flatten(), &mut ocr::recognize, &mut |_| {})?;
         println!("Auto-Zensur im Video: {} Felder", found.len());
         for r in &found {
             println!("   {:.1}–{:.1} s @ {:.0},{:.0} {:.0}×{:.0}", r.start, r.end, r.rect.x, r.rect.y, r.rect.width, r.rect.height);
@@ -1479,6 +1567,46 @@ fn video(out: &Path) -> Result<()> {
         if found.len() < 3 {
             bail!("Auto-Zensur im Video fand zu wenig");
         }
+        video_late_line(out)?;
+    }
+    Ok(())
+}
+
+/// Stehende Aufnahme, in der nach 2 s eine einzige Zeile mit einer Adresse erscheint: Die Auto-Zensur muss sie
+/// finden, darf das stehende Bild aber nicht jedes Mal neu lesen.
+fn video_late_line(out: &Path) -> Result<()> {
+    let (w, h, fps, count) = (1280u32, 720u32, 30u32, 120usize);
+    let still = RgbaImage::from_pixel(w, h, image::Rgba([252, 252, 252, 255]));
+    let mut typed = still.clone();
+    // Die E-Mail-Zeile des Testbilds (1×) an eine freie Stelle setzen.
+    let sample = sample::sample_image(1400, 880, 1.0);
+    let line = ocr::recognize(&sample)?.into_iter().find(|l| l.text.contains('@')).context("E-Mail-Zeile im Testbild")?.rect.inset(-4.0, -4.0);
+    let strip = imageops::crop(&sample, IRect::new(line.x as i32, line.y as i32, line.width as i32, line.height as i32)).context("Zeile")?;
+    image::imageops::overlay(&mut typed, &strip, 300, 420);
+    let src = out.join("video-spaete-zeile.mp4");
+    media::write_test_video(&src, w, h, fps, count, false, &mut |i| if i < 60 { still.clone() } else { typed.clone() })?;
+    let mut reader = FrameReader::open(&src, Some(knips_core::OCR_MAX_PIXEL))?;
+    let kinds = all_kinds();
+    let cancel = AtomicBool::new(false);
+    let params = videodetect::DetectParams { start: 0.0, end: 4.0, step: 0.5, video_width: w as f64, video_height: h as f64, style: RedactStyle::Solid, kinds: &kinds, cancel: &cancel };
+    let mut read = 0;
+    let found = videodetect::detect(
+        &params,
+        &mut |t| reader.frame_at(t).ok().flatten(),
+        &mut |img| {
+            read += 1;
+            ocr::recognize(img)
+        },
+        &mut |_| {},
+    )?;
+    println!("Zeile erscheint nach 2 s: {} Felder, {read} von 9 Bildern gelesen", found.len());
+    let hit = found.iter().find(|r| r.rect.contains(knips_core::geometry::Point::new(300.0 + line.width * 0.6, 420.0 + line.height / 2.0)));
+    match hit {
+        Some(r) if r.start <= 2.0 && r.end >= 3.9 => {}
+        _ => bail!("Auto-Zensur übersieht eine einzelne neue Zeile: {found:?}"),
+    }
+    if read > 5 {
+        bail!("{read} von 9 Bildern gelesen, obwohl das Bild stand");
     }
     Ok(())
 }
@@ -1489,13 +1617,16 @@ fn video(out: &Path) -> Result<()> {
 /// Selbsttests `links` (Erststart mit `knips://pin`, siehe `start_link_child`).
 pub fn before_start_links(_app: &AppHandle) {
     if std::env::var("KNIPS_SELFTEST").is_ok_and(|s| s.starts_with("startlink|")) {
-        let busy: crate::links::BusyFn = Arc::new(|| false);
-        crate::app::knips().links.set_test_hooks(Some((Arc::new(|a| START_CALLS.lock().push(a)), busy)));
+        crate::app::knips().links.set_effects(Some(crate::links::Effects {
+            perform: Arc::new(|action, source| START_CALLS.lock().push((action, source))),
+            recording_busy: Arc::new(|| false),
+            copy_text: Arc::new(|_| {}),
+        }));
     }
 }
 
 /// Was der Kindprozess beim Erststart ausgeführt hätte.
-static START_CALLS: parking_lot::Mutex<Vec<HotkeyAction>> = parking_lot::Mutex::new(Vec::new());
+static START_CALLS: parking_lot::Mutex<Vec<(HotkeyAction, CaptureSource)>> = parking_lot::Mutex::new(Vec::new());
 
 pub fn after_setup(app: &AppHandle) {
     let Ok(spec) = std::env::var("KNIPS_SELFTEST") else { return };
@@ -1693,8 +1824,7 @@ fn ui_windows(app: &AppHandle, out: &Path, suffix: &str, check: &mut dyn FnMut(&
         };
         check(&format!("bereit-check{suffix}"), if ok { Ok(()) } else { Err(anyhow::anyhow!("Start ohne Bereit-Check: {ready:?}")) });
     }
-    // Allgemein, Datenschutz und Über Knips zusätzlich nach unten gescrollt („Befehle per Link“, Lizenz,
-    // Schriften) — der CI-Bildschirm ist nur 1024×768, ein höheres Fenster ginge nicht.
+    // Allgemein, Datenschutz und Über Knips zusätzlich nach unten gescrollt (Links, Lizenz, Schriften) — der CI-Bildschirm ist nur 1024×768, ein höheres Fenster ginge nicht.
     let below: &[&str] = if dark { &["general"] } else { &["general", "privacy", "about"] };
     for pane in below {
         crate::commands::show_settings(app, Some((*pane).into()));
@@ -1719,25 +1849,30 @@ fn ui_windows(app: &AppHandle, out: &Path, suffix: &str, check: &mut dyn FnMut(&
         let _ = w.destroy();
     }
 
-    // Rückfrage vor einer Aufnahme per knips://-Link. Ausführen ist ersetzt: nimmt nie auf.
-    k.links.set_test_hooks(Some((Arc::new(|_| {}), Arc::new(|| false))));
-    let saved = k.settings.get().link_capture_without_confirm;
-    k.settings.update(|s| s.link_capture_without_confirm = false);
-    crate::app::handle_url("knips://fullscreen");
-    let prompt = wait_prompt(app, Immediate::Fullscreen).and_then(|(label, w)| {
-        std::thread::sleep(Duration::from_millis(900)); // „Aufnehmen“ nach der Schutzzeit
-        shoot(app, &label, out, &format!("link-rueckfrage{suffix}.png"))?;
-        Ok((label, themed(&w)))
-    });
-    match prompt {
-        Ok((label, theme)) => {
-            check(&format!("link-rueckfrage-theme{suffix}"), theme);
-            k.links.decide(&label, false, false);
+    // Rückfragen zu knips://-Links. Ausführen ist ersetzt: nimmt nie auf, kopiert nichts.
+    k.links.set_effects(Some(crate::links::Effects { perform: Arc::new(|_, _| {}), recording_busy: Arc::new(|| false), copy_text: Arc::new(|_| {}) }));
+    let ask_capture = || {
+        k.links.with_sender(Some("„Google Chrome“".into()), || crate::app::handle_url("knips://fullscreen"));
+    };
+    let ask_text = || k.links.ask_text("Kundendaten\nName: Erika Mustermann\nE-Mail: erika.mustermann@example.com\nTelefon: +49 170 1234567".into());
+    let prompts: [(Prompt, &str, &dyn Fn()); 2] =
+        [(Prompt::Capture(Immediate::Fullscreen), "link-rueckfrage", &ask_capture), (Prompt::Text, "link-text-kopieren", &ask_text)];
+    for (kind, name, ask) in prompts {
+        ask();
+        let prompt = wait_prompt(app, kind).and_then(|(label, w)| {
+            std::thread::sleep(Duration::from_millis(900)); // Hauptknopf nach der Schutzzeit
+            shoot(app, &label, out, &format!("{name}{suffix}.png"))?;
+            Ok((label, themed(&w)))
+        });
+        match prompt {
+            Ok((label, theme)) => {
+                check(&format!("{name}-theme{suffix}"), theme);
+                k.links.decide(&label, false);
+            }
+            Err(err) => check(&format!("{name}{suffix}"), Err(err)),
         }
-        Err(err) => check(&format!("link-rueckfrage{suffix}"), Err(err)),
     }
-    k.links.set_test_hooks(None);
-    k.settings.update(|s| s.link_capture_without_confirm = saved);
+    k.links.set_effects(None);
 
     // Verlauf
     crate::commands::show_history(app);
@@ -1856,7 +1991,7 @@ pub(crate) fn probe(window: &WebviewWindow, expr: &str, timeout: Duration) -> Re
 }
 
 /// Wartet, bis die Rückfrage für `kind` offen und ihre Oberfläche bereit ist.
-fn wait_prompt(app: &AppHandle, kind: Immediate) -> Result<(String, WebviewWindow)> {
+fn wait_prompt(app: &AppHandle, kind: Prompt) -> Result<(String, WebviewWindow)> {
     let k = crate::app::knips();
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
@@ -1890,25 +2025,35 @@ fn wait_resolved(label: &str) -> bool {
     false
 }
 
-/// Rückfrage vor sofort aufnehmenden knips://-Links (Vollbild, letzter Bereich, Videostart) — wie
-/// `SelfTest.links` auf dem Mac: ohne Einstellung erst Rückfrage, Esc/Schließen/Abbrechen = nichts,
-/// Aufnehmen erst nach der Schutzzeit (in Rust und in der Oberfläche), „Nicht mehr fragen“ nur mit
-/// Aufnehmen, Stoppen und eigene Wege direkt; mit Einstellung direkt. Ausführen ist durch eine Liste
-/// ersetzt: Es wird nie aufgenommen und nie das Auswahl-Overlay geöffnet.
+/// Rückfragen zu knips://-Links — wie `SelfTest.links` auf dem Mac: Vollbild, letzter Bereich und Videostart
+/// fragen immer, Esc/Schließen/Abbrechen = nichts, Aufnehmen erst nach der Schutzzeit (in Rust und in der
+/// Oberfläche), Absender in der Rückfrage, per Link erfasster Text erst nach „Text kopieren?“ in die
+/// Zwischenablage, alles per Link mit Quelle `Link`. Stoppen und eigene Wege direkt. Aufnehmen und Kopieren sind durch Listen ersetzt: Es wird nie aufgenommen, nie das Auswahl-Overlay
+/// geöffnet und nie die Zwischenablage angefasst.
 fn links(app: &AppHandle, out: &Path) -> Result<()> {
     let k = crate::app::knips();
-    let calls: Arc<parking_lot::Mutex<Vec<HotkeyAction>>> = Arc::default();
+    let calls: Arc<parking_lot::Mutex<Vec<(HotkeyAction, CaptureSource)>>> = Arc::default();
+    let copied: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
     let recording = Arc::new(AtomicBool::new(false));
-    let (c, r) = (calls.clone(), recording.clone());
-    k.links.set_test_hooks(Some((Arc::new(move |a| c.lock().push(a)), Arc::new(move || r.load(Ordering::SeqCst)))));
-    let saved = k.settings.get().link_capture_without_confirm;
-    let result = links_steps(app, out, &calls, &recording);
-    k.links.set_test_hooks(None);
-    k.settings.update(|s| s.link_capture_without_confirm = saved);
+    let (c, t, r) = (calls.clone(), copied.clone(), recording.clone());
+    k.links.set_effects(Some(crate::links::Effects {
+        perform: Arc::new(move |action, source| c.lock().push((action, source))),
+        recording_busy: Arc::new(move || r.load(Ordering::SeqCst)),
+        copy_text: Arc::new(move |text| t.lock().push(text.to_string())),
+    }));
+    let result = links_steps(app, out, &calls, &copied, &recording);
+    k.links.set_effects(None);
     result
 }
 
-fn links_steps(app: &AppHandle, out: &Path, calls: &parking_lot::Mutex<Vec<HotkeyAction>>, recording: &AtomicBool) -> Result<()> {
+fn links_steps(
+    app: &AppHandle,
+    out: &Path,
+    calls: &parking_lot::Mutex<Vec<(HotkeyAction, CaptureSource)>>,
+    copied: &parking_lot::Mutex<Vec<String>>,
+    recording: &AtomicBool,
+) -> Result<()> {
+    use CaptureSource::{Link, User};
     use HotkeyAction as A;
     let k = crate::app::knips();
     let link = |command: &str| crate::app::handle_url(&format!("knips://{command}"));
@@ -1917,7 +2062,6 @@ fn links_steps(app: &AppHandle, out: &Path, calls: &parking_lot::Mutex<Vec<Hotke
         std::thread::sleep(Duration::from_millis(400));
         std::mem::take(&mut *calls.lock())
     };
-    let setting = || k.settings.get().link_capture_without_confirm;
     let armed = || std::thread::sleep(knips_core::links::ARM_DELAY + Duration::from_millis(300));
     // Knöpfe und Tasten schließen das Fenster — erst antworten, dann (kurz danach) auslösen.
     let click = |w: &WebviewWindow, act: &str| {
@@ -1945,30 +2089,26 @@ fn links_steps(app: &AppHandle, out: &Path, calls: &parking_lot::Mutex<Vec<Hotke
             Duration::from_secs(3),
         )
     };
-    // Häkchen „Nicht mehr fragen“ setzen; Zustand nach dem Neuzeichnen zurückmelden.
-    let tick = |w: &WebviewWindow| {
-        probe(
-            w,
-            "new Promise(r => { const c = document.querySelector('[data-act=dont-ask]'); c.click(); setTimeout(() => r(document.querySelector('[data-act=dont-ask]').checked), 100); })",
-            Duration::from_secs(3),
-        )
-    };
     let mut failed: Vec<String> = vec![];
-    let mut check = |name: &str, ok: bool, seen: &[A]| {
+    let mut check = |name: &str, ok: bool, seen: &[(A, CaptureSource)]| {
         let open = k.links.pending().map(|(_, kind)| format!(", Rückfrage {} offen", kind.name())).unwrap_or_default();
-        let seen = if seen.is_empty() { "nichts".to_string() } else { seen.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(", ") };
+        let seen = if seen.is_empty() { "nichts".to_string() } else { seen.iter().map(|(a, s)| format!("{a:?} ({s:?})")).collect::<Vec<_>>().join(", ") };
         println!("   {} {name} → {seen}{open}", if ok { "ok    " } else { "FALSCH" });
         if !ok {
             failed.push(name.to_string());
         }
     };
 
-    k.settings.update(|s| s.link_capture_without_confirm = false);
-    println!("Einstellung aus (Standard):");
-    link("fullscreen");
-    let (full, full_w) = wait_prompt(app, Immediate::Fullscreen)?;
+    let body = |w: &WebviewWindow| probe(w, "document.body.textContent", Duration::from_secs(3));
+    let anonymous = "Eine andere App oder Webseite";
+
+    k.links.with_sender(Some("„Google Chrome“".into()), || link("fullscreen"));
+    let (full, full_w) = wait_prompt(app, Prompt::Capture(Immediate::Fullscreen))?;
     let seen = take();
     check("fullscreen fragt nach, nimmt nichts auf", seen.is_empty(), &seen);
+    let text = body(&full_w)?;
+    check("Rückfrage nennt Absender und Aktion", text.contains("„Google Chrome“ möchte") && text.contains("sofort den ganzen Bildschirm aufnehmen"), &[]);
+    check("kein „Nicht mehr fragen“", !text.contains("Nicht mehr fragen"), &[]);
     shoot(app, &full, out, "link-rueckfrage-fullscreen.png")?;
     link("last");
     let seen = take();
@@ -1980,10 +2120,10 @@ fn links_steps(app: &AppHandle, out: &Path, calls: &parking_lot::Mutex<Vec<Hotke
 
     link("last");
     let (last, _) = k.links.pending().context("keine Rückfrage für knips://last")?;
-    let early = k.links.decide(&last, true, false);
+    let early = k.links.decide(&last, true);
     let seen = take();
     check("Aufnehmen vor der Schutzzeit wirkt nicht (Rust)", !early && k.links.pending().map(|p| p.0) == Some(last.clone()) && seen.is_empty(), &seen);
-    let (_, last_w) = wait_prompt(app, Immediate::Last)?;
+    let (_, last_w) = wait_prompt(app, Prompt::Capture(Immediate::Last))?;
     // Oberfläche: ⏎ sofort nach dem Öffnen und gehalten (kein Loslassen) — nur prüfbar, solange die
     // Schutzzeit noch läuft.
     let pressed = probe(
@@ -2015,35 +2155,24 @@ fn links_steps(app: &AppHandle, out: &Path, calls: &parking_lot::Mutex<Vec<Hotke
     let disarmed = probe(&last_w, "document.querySelector('[data-act=confirm]').disabled", Duration::from_secs(3))?;
     let seen = take();
     check("Tippen startet die Schutzzeit neu, ⏎ direkt danach bestätigt nichts", still_open() && seen.is_empty() && disarmed == "true", &seen);
+    check("ohne bekannten Absender steht das da", body(&last_w)?.contains(anonymous), &[]);
     armed();
     key(&last_w, "Enter")?;
     let resolved = wait_resolved(&last);
     let seen = take();
-    check("losgelassen, dann ⏎ = Aufnehmen → letzter Bereich", resolved && seen == [A::CaptureLastArea] && !setting(), &seen);
+    check("losgelassen, dann ⏎ = Aufnehmen → letzter Bereich, Quelle Link", resolved && seen == [(A::CaptureLastArea, Link)], &seen);
 
     link("record");
-    let (record, record_w) = wait_prompt(app, Immediate::Record)?;
-    // „Nicht mehr fragen“ ist vor der Schutzzeit gesperrt (nur prüfbar, solange sie noch läuft).
-    let early_tick = probe(
-        &record_w,
-        "(() => { const c = document.querySelector('[data-act=dont-ask]'); if (!c.disabled) return 'scharf'; c.click(); return String(c.checked); })()",
-        Duration::from_secs(3),
-    )?;
-    if early_tick == "scharf" {
-        println!("   (Schutzzeit schon abgelaufen — Prüfung „Nicht mehr fragen“ vorher übersprungen)");
-    } else {
-        check("„Nicht mehr fragen“ vor der Schutzzeit nicht wählbar", early_tick == "false", &[]);
-    }
+    let (record, record_w) = wait_prompt(app, Prompt::Capture(Immediate::Record))?;
     armed();
     shoot(app, &record, out, "link-rueckfrage-record.png")?;
-    let ticked = tick(&record_w)?;
     click(&record_w, "cancel")?;
     let resolved = wait_resolved(&record);
     let seen = take();
-    check("Abbrechen mit „Nicht mehr fragen“ ändert nichts", ticked == "true" && resolved && seen.is_empty() && !setting(), &seen);
+    check("Abbrechen startet kein Video", resolved && seen.is_empty(), &seen);
 
     link("fullscreen");
-    let (closing, closing_w) = wait_prompt(app, Immediate::Fullscreen)?;
+    let (closing, closing_w) = wait_prompt(app, Prompt::Capture(Immediate::Fullscreen))?;
     closing_w.close()?;
     let resolved = wait_resolved(&closing);
     let seen = take();
@@ -2052,10 +2181,10 @@ fn links_steps(app: &AppHandle, out: &Path, calls: &parking_lot::Mutex<Vec<Hotke
     recording.store(true, Ordering::SeqCst);
     link("record");
     let seen = take();
-    check("record stoppt laufende Aufnahme ohne Rückfrage", seen == [A::ToggleRecording] && k.links.pending().is_none(), &seen);
+    check("record stoppt laufende Aufnahme ohne Rückfrage", seen == [(A::ToggleRecording, Link)] && k.links.pending().is_none(), &seen);
     recording.store(false, Ordering::SeqCst);
     link("record");
-    let (late, late_w) = wait_prompt(app, Immediate::Record)?;
+    let (late, late_w) = wait_prompt(app, Prompt::Capture(Immediate::Record))?;
     recording.store(true, Ordering::SeqCst); // inzwischen per Kürzel gestartet
     armed();
     click(&late_w, "confirm")?;
@@ -2067,11 +2196,34 @@ fn links_steps(app: &AppHandle, out: &Path, calls: &parking_lot::Mutex<Vec<Hotke
     for (command, action) in [("area", A::CaptureArea), ("window", A::CaptureWindow), ("text", A::CaptureText), ("scroll", A::CaptureScrolling), ("pin", A::PinClipboard)] {
         link(command);
         let seen = take();
-        check(&format!("{command} direkt (nur Oberfläche)"), seen == [action] && k.links.pending().is_none(), &seen);
+        check(&format!("{command} direkt (nur Oberfläche), Quelle Link"), seen == [(action, Link)] && k.links.pending().is_none(), &seen);
     }
-    k.links.run("knips://fullscreen", false);
+    k.links.run("knips://fullscreen", User);
     let seen = take();
-    check("eigener Weg (Selbsttest) ohne Rückfrage", seen == [A::CaptureFullscreen] && k.links.pending().is_none(), &seen);
+    check("eigener Weg (Selbsttest) ohne Rückfrage", seen == [(A::CaptureFullscreen, User)] && k.links.pending().is_none(), &seen);
+
+    // Per Link erfasster Text: erst zeigen, dann (nach „Kopieren“) in die Zwischenablage.
+    println!("Text per Link:");
+    let copies = || std::mem::take(&mut *copied.lock());
+    k.links.ask_text("erste Zeile\nzweite Zeile".into());
+    let (first, first_w) = wait_prompt(app, Prompt::Text)?;
+    let shown = probe(&first_w, "document.querySelector('.lc-preview').textContent", Duration::from_secs(3))?;
+    check("„Text kopieren?“ zeigt genau den Text", shown == "erste Zeile\nzweite Zeile" && copies().is_empty(), &[]);
+    k.links.ask_text("untergeschoben".into());
+    link("fullscreen");
+    let still = k.links.pending() == Some((first.clone(), Prompt::Text)) && body(&first_w)?.contains("erste Zeile") && !body(&first_w)?.contains("untergeschoben");
+    let seen = take();
+    check("weitere Links und Texte verfallen solange", still && seen.is_empty(), &seen);
+    key(&first_w, "Escape")?;
+    check("Esc = nichts kopiert", wait_resolved(&first) && copies().is_empty(), &[]);
+    k.links.ask_text("Rechnung 4711".into());
+    let (second, second_w) = wait_prompt(app, Prompt::Text)?;
+    armed();
+    shoot(app, &second, out, "link-text-kopieren.png")?;
+    key(&second_w, "Enter")?;
+    let resolved = wait_resolved(&second);
+    let seen = take();
+    check("⏎ nach der Schutzzeit kopiert den Text", resolved && copies() == ["Rechnung 4711"] && seen.is_empty(), &seen);
 
     // Zweiter Start, während Knips läuft: derselbe Weg wie im Plugin `single-instance` (Rückruf mit den
     // Argumenten des neuen Prozesses → Deep-Link-Plugin → on_open_url → handle_url). Jeder Link genau einmal.
@@ -2079,12 +2231,12 @@ fn links_steps(app: &AppHandle, out: &Path, calls: &parking_lot::Mutex<Vec<Hotke
     let exe = r"C:\Program Files\Knips\knips.exe".to_string();
     crate::app::second_instance(app, &[exe.clone(), "knips://pin".into()]);
     let seen = take();
-    check("knips://pin per zweitem Start genau einmal", seen == [A::PinClipboard] && k.links.pending().is_none(), &seen);
+    check("knips://pin per zweitem Start genau einmal", seen == [(A::PinClipboard, Link)] && k.links.pending().is_none(), &seen);
     crate::app::second_instance(app, &[exe.clone(), "knips://area/".into()]);
     let seen = take();
-    check("knips://area/ per zweitem Start genau einmal", seen == [A::CaptureArea], &seen);
+    check("knips://area/ per zweitem Start genau einmal", seen == [(A::CaptureArea, Link)], &seen);
     crate::app::second_instance(app, &[exe.clone(), "knips://fullscreen".into()]);
-    let (second, second_w) = wait_prompt(app, Immediate::Fullscreen)?;
+    let (second, second_w) = wait_prompt(app, Prompt::Capture(Immediate::Fullscreen))?;
     let one_window = app.webview_windows().keys().filter(|l| l.starts_with(crate::links::LABEL_PREFIX)).count() == 1;
     let seen = take();
     check("knips://fullscreen per zweitem Start: genau eine Rückfrage, nichts aufgenommen", seen.is_empty() && one_window, &seen);
@@ -2103,40 +2255,15 @@ fn links_steps(app: &AppHandle, out: &Path, calls: &parking_lot::Mutex<Vec<Hotke
     let once = start_link_child(out)?;
     check("Erststart mit knips://pin genau einmal (Kindprozess)", once, &[]);
 
-    link("fullscreen");
-    let (remember, remember_w) = wait_prompt(app, Immediate::Fullscreen)?;
-    armed(); // „Nicht mehr fragen“ ist erst nach der Schutzzeit wählbar
-    let ticked = tick(&remember_w)?;
-    click(&remember_w, "confirm")?;
-    let resolved = wait_resolved(&remember);
-    let seen = take();
-    let stored = std::fs::read_to_string(k.settings.path()).unwrap_or_default().contains("\"linkCaptureWithoutConfirm\": true");
-    check("Aufnehmen mit „Nicht mehr fragen“ schaltet die Einstellung ein", ticked == "true" && resolved && seen == [A::CaptureFullscreen] && setting() && stored, &seen);
-
-    println!("Einstellung an:");
-    for (command, action) in [("fullscreen", A::CaptureFullscreen), ("last", A::CaptureLastArea), ("record", A::ToggleRecording)] {
-        link(command);
-        let seen = take();
-        check(&format!("{command} direkt"), seen == [action] && k.links.pending().is_none(), &seen);
-    }
-
-    // Schalter unter Einstellungen → Allgemein → „Befehle per Link“
-    k.settings.update(|s| s.link_capture_without_confirm = false);
-    k.broadcast_bootstrap();
-    crate::commands::show_settings(app, Some("general".into()));
-    std::thread::sleep(Duration::from_millis(1200));
-    let settings_w = app.get_webview_window("settings").context("Einstellungen fehlen")?;
-    let switch = "[...document.querySelectorAll('.k-row')].find(r => r.textContent.includes('Aufnahmen per Link ohne Rückfrage'))?.querySelector('[role=switch]')";
-    let found = probe(&settings_w, &format!("(() => {{ const s = {switch}; if (!s) return 'fehlt'; s.scrollIntoView({{ block: 'center' }}); return s.getAttribute('aria-checked'); }})()"), Duration::from_secs(3))?;
-    std::thread::sleep(Duration::from_millis(400));
-    shoot(app, "settings", out, "link-einstellung-allgemein.png")?;
-    probe(&settings_w, &format!("({switch}.click(), 'ok')"), Duration::from_secs(3))?;
-    std::thread::sleep(Duration::from_millis(500));
-    let on = setting();
-    probe(&settings_w, &format!("({switch}.click(), 'ok')"), Duration::from_secs(3))?;
-    std::thread::sleep(Duration::from_millis(500));
-    check("Schalter in Allgemein (aus → an → aus)", found == "false" && on && !setting(), &[]);
-    let _ = settings_w.hide();
+    // Wer hat den zweiten Start ausgelöst? Ein Kindprozess mit derselben Programmdatei steht für den zweiten
+    // Start; ausgelöst hat ihn dieser Prozess hier, also „Knips“.
+    let mut child = std::process::Command::new(std::env::current_exe()?).args(["--selftest", "warten"]).arg(out).stdout(std::process::Stdio::null()).spawn()?;
+    std::thread::sleep(Duration::from_millis(700));
+    let sender = knips_platform::system::second_start_sender();
+    let _ = child.kill();
+    let _ = child.wait();
+    println!("   Absender des zweiten Starts: {}", sender.as_deref().unwrap_or("unbekannt"));
+    check("Absender des zweiten Starts erkannt", !cfg!(windows) || sender.as_deref() == Some("„Knips“"), &[]);
 
     if !failed.is_empty() {
         bail!("Link-Rückfrage falsch: {}", failed.join(", "));
@@ -2170,73 +2297,10 @@ fn render(app: &AppHandle, out: &Path) -> Result<()> {
             if n < 3 {
                 bail!("nur {n} Bilder gerendert");
             }
-            return visible_text_matches(&window);
+            return Ok(());
         }
     }
     bail!("Renderer hat nicht geantwortet")
-}
-
-/// „Text kopieren“ im Editor (`src/editor/text.ts`) muss dieselbe Regel haben wie
-/// `textlayout::visible_text`: gleiche Eingaben → gleicher Text. Auf Windows zusätzlich mit den
-/// erkannten Zeilen des Testbilds.
-fn visible_text_matches(window: &WebviewWindow) -> Result<()> {
-    use knips_core::model::{TextLine, TextWord};
-    let line = |x: f64, y: f64, words: &[&str]| {
-        let mut cx = x;
-        TextLine::from_words(
-            words
-                .iter()
-                .map(|t| {
-                    let w = t.chars().count() as f64 * 8.0;
-                    let r = TextWord { text: t.to_string(), rect: Rect::new(cx, y, w, 16.0) };
-                    cx += w + 8.0;
-                    r
-                })
-                .collect(),
-        )
-    };
-    let lines = vec![
-        line(10.0, 10.0, &["oben", "geheim"]),
-        line(10.0, 60.0, &["Name:", "Erika", "Mustermann"]),
-        line(300.0, 61.0, &["rechts"]),
-        line(10.0, 110.0, &["Passwort:", "hunter22"]),
-        TextLine { text: "ohne Wörter".into(), rect: Rect::new(10.0, 160.0, 100.0, 16.0), words: vec![] },
-    ];
-    let mut cases: Vec<(Vec<TextLine>, Vec<Rect>, Option<Rect>)> = vec![
-        (lines.clone(), vec![], None),
-        (lines.clone(), vec![Rect::new(120.0, 108.0, 2.0, 2.0)], None),
-        (lines.clone(), vec![Rect::new(105.0, 175.0, 10.0, 10.0)], None),
-        (lines.clone(), vec![], Some(Rect::new(0.0, 50.0, 150.0, 40.0))),
-        (lines.clone(), vec![Rect::new(58.0, 62.0, 4.0, 4.0)], Some(Rect::new(0.0, 0.0, 400.0, 130.0))),
-        (lines.clone(), vec![], Some(Rect::new(500.0, 500.0, 10.0, 10.0))),
-    ];
-    if ocr::available() {
-        let img = sample::sample_image(1400, 880, 2.0);
-        let real = ocr::recognize(&img)?;
-        cases.push((real.clone(), vec![Rect::new(380.0, 235.0, 620.0, 50.0)], Some(Rect::new(0.0, 0.0, 1400.0, 440.0))));
-        cases.push((real, vec![], Some(Rect::new(500.0, 0.0, 400.0, 880.0))));
-    }
-    let mut failures = vec![];
-    for (i, (lines, hidden, crop)) in cases.iter().enumerate() {
-        let want = textlayout::visible_text(lines, hidden, crop.as_ref());
-        let expr = format!(
-            "JSON.stringify(window.__knipsVisibleText({}, {}, {}))",
-            serde_json::to_string(lines)?,
-            serde_json::to_string(hidden)?,
-            serde_json::to_string(crop)?
-        );
-        let got: String = serde_json::from_str(&probe(window, &expr, Duration::from_secs(5))?).context("Antwort der Seite")?;
-        if got == want {
-            println!("   ✓ Text kopieren, Fall {}: {:?}", i + 1, want.replace('\n', " ⏎ "));
-        } else {
-            println!("   FALSCH Text kopieren, Fall {}:\n      Rust: {want:?}\n      Seite: {got:?}", i + 1);
-            failures.push(i + 1);
-        }
-    }
-    if !failures.is_empty() {
-        bail!("„Text kopieren“ weicht zwischen Editor und Rust ab: Fälle {failures:?}");
-    }
-    Ok(())
 }
 
 #[tauri::command]

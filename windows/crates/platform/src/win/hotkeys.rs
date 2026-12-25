@@ -1023,10 +1023,11 @@ impl Drop for Occupied {
     }
 }
 
-/// Umschalt drücken/loslassen wie von der Tastatur (Selbsttest: Quadrat beim Ziehen).
+/// Eine Taste nur drücken oder nur loslassen wie von der Tastatur (Selbsttest: Quadrat beim Ziehen, gehaltene
+/// Taste — jedes weitere Drücken ohne Loslassen ist für Windows eine Wiederholung).
 #[cfg(feature = "dev")]
-pub(crate) fn press_modifier(down: bool) {
-    let input = key_input_with(VK_SHIFT.0, !down, 0);
+pub(crate) fn press(vk: u16, down: bool) {
+    let input = key_input_with(vk, !down, 0);
     // SAFETY: ein gültiges INPUT.
     unsafe {
         SendInput(&[input], std::mem::size_of::<INPUT>() as i32);

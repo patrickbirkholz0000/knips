@@ -2,7 +2,7 @@
 //! (`VideoEditorModel.swift`, `VideoRedactor.swift`). Lange Arbeiten melden Fortschritt als
 //! `video-progress` und lassen sich abbrechen.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -34,9 +34,28 @@ struct Progress {
     progress: f64,
 }
 
+/// Laufende Arbeiten. Mehrere zum selben Video sind möglich: Schließt jemand den Editor mitten in einer Arbeit und
+/// öffnet ihn gleich wieder, läuft die alte noch aus.
 #[derive(Default)]
 pub struct VideoJobs {
-    cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    running: Arc<Mutex<Vec<Running>>>,
+}
+
+struct Running {
+    id: Id,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Gilt, solange die Arbeit läuft — auch bei einem vorzeitigen Ende (`?`, Panik) meldet sie sich ab.
+struct Job {
+    running: Arc<Mutex<Vec<Running>>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.running.lock().retain(|r| !Arc::ptr_eq(&r.cancel, &self.cancel));
+    }
 }
 
 fn item_of(id: Id) -> Result<CaptureItem> {
@@ -54,24 +73,20 @@ fn source_of(item: &CaptureItem) -> PathBuf {
 }
 
 impl VideoJobs {
-    fn begin(&self, id: Id) -> Arc<AtomicBool> {
-        let flag = Arc::new(AtomicBool::new(false));
-        self.cancels.lock().insert(id.to_string(), flag.clone());
-        flag
-    }
-
-    fn end(&self, id: Id) {
-        self.cancels.lock().remove(&id.to_string());
+    fn begin(&self, id: Id) -> Job {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.running.lock().push(Running { id, cancel: cancel.clone() });
+        Job { running: self.running.clone(), cancel }
     }
 
     /// Läuft gerade eine Arbeit am Video (Export, Speichern, Auto-Zensur, Verfolgen)?
     pub fn busy(&self) -> bool {
-        !self.cancels.lock().is_empty()
+        !self.running.lock().is_empty()
     }
 
     pub fn cancel(&self, id: &str) {
-        if let Some(flag) = self.cancels.lock().get(id) {
-            flag.store(true, Ordering::SeqCst);
+        for r in self.running.lock().iter().filter(|r| r.id.to_string() == id) {
+            r.cancel.store(true, Ordering::SeqCst);
         }
     }
 
@@ -127,71 +142,61 @@ impl VideoJobs {
         let item = item_of(id)?;
         let source = source_of(&item);
         let info = media::probe(&source)?;
-        let cancel = self.begin(id);
-        let result = (|| {
-            let mut reader = FrameReader::open(&source, Some(OCR_MAX_PIXEL))?;
-            let params = videodetect::DetectParams {
-                start,
-                end,
-                step: 0.5,
-                video_width: info.width as f64,
-                video_height: info.height as f64,
-                style,
-                kinds: &kinds,
-                cancel: &cancel,
-            };
-            let mut frame_at = |t: f64| reader.frame_at(t).ok().flatten();
-            let mut ocr = |img: &knips_core::RgbaImage| knips_platform::ocr::recognize(img).unwrap_or_default();
-            let mut progress = Self::progress(id);
-            videodetect::detect(&params, &mut frame_at, &mut ocr, &mut progress)
-        })();
-        self.end(id);
-        result
+        let job = self.begin(id);
+        let mut reader = FrameReader::open(&source, Some(OCR_MAX_PIXEL))?;
+        let params = videodetect::DetectParams {
+            start,
+            end,
+            step: 0.5,
+            video_width: info.width as f64,
+            video_height: info.height as f64,
+            style,
+            kinds: &kinds,
+            cancel: &job.cancel,
+        };
+        let mut frame_at = |t: f64| reader.frame_at(t).ok().flatten();
+        videodetect::detect(&params, &mut frame_at, &mut knips_platform::ocr::recognize, &mut Self::progress(id))
     }
 
     pub fn track(&self, id: Id, rect: Rect, t0: f64, start: f64, end: f64) -> Result<Vec<TrackPoint>> {
         let item = item_of(id)?;
         let source = source_of(&item);
         let info = media::probe(&source)?;
-        let cancel = self.begin(id);
-        let result = (|| {
-            let mut reader = FrameReader::open(&source, Some(1280))?;
-            let params = tracker::TrackParams {
-                rect,
-                t0,
-                start,
-                end,
-                fps: info.fps,
-                video_width: info.width as f64,
-                video_height: info.height as f64,
-                cancel: &cancel,
-            };
-            let mut frame_at = |t: f64| reader.frame_at(t).ok().flatten();
-            let mut progress = Self::progress(id);
-            tracker::track(&params, &mut frame_at, &mut progress)
-        })();
-        self.end(id);
-        result
+        let job = self.begin(id);
+        let mut reader = FrameReader::open(&source, Some(1280))?;
+        let params = tracker::TrackParams {
+            rect,
+            t0,
+            start,
+            end,
+            fps: info.fps,
+            video_width: info.width as f64,
+            video_height: info.height as f64,
+            cancel: &job.cancel,
+        };
+        let mut frame_at = |t: f64| reader.frame_at(t).ok().flatten();
+        tracker::track(&params, &mut frame_at, &mut Self::progress(id))
     }
 
     /// Bei Änderungen exportieren (gekürzt + zensiert), sonst die Ablage wieder aufs Original zeigen lassen.
     pub fn save(&self, id: Id, document: VideoDocument) -> Result<CaptureItem> {
         let k = knips();
         let item = item_of(id)?;
+        // Steht das Video schon genau so in der Ablage, wird es nicht noch einmal minutenlang geschrieben.
+        if k.store.load_video_document(id) == document && Path::new(&item.file_path).exists() {
+            return Ok(item);
+        }
+        let job = self.begin(id);
         if !document.has_edits() {
             return k.store.save_video(None, &document, &item);
         }
         let source = source_of(&item);
         let tmp = paths::temp_dir().join(format!("export-{}.mp4", uuid::Uuid::new_v4()));
-        let cancel = self.begin(id);
-        let mut progress = Self::progress(id);
-        let result = media::export_mp4(&source, &tmp, &document, item.scale.max(1.0), &mut progress, &cancel);
-        self.end(id);
-        if let Err(err) = result {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
-        }
-        let saved = k.store.save_video(Some(&tmp), &document, &item)?;
+        let saved = media::export_mp4(&source, &tmp, &document, item.scale.max(1.0), &mut Self::progress(id), &job.cancel)
+            .and_then(|_| k.store.save_video(Some(&tmp), &document, &item));
+        // Gescheitert oder abgebrochen: keine halbe Datei zurücklassen. (Nach dem Speichern ist sie schon verschoben.)
+        let _ = std::fs::remove_file(&tmp);
+        let saved = saved?;
         crate::telemetry::count("export_mp4");
         Ok(saved)
     }
@@ -204,8 +209,7 @@ impl VideoJobs {
         let info = media::probe(&source)?;
         let settings = k.settings.get();
         let target = unique_gif_path(Path::new(&item.file_path));
-        let cancel = self.begin(id);
-        let mut progress = Self::progress(id);
+        let job = self.begin(id);
         let result = media::export_gif(
             &source,
             &target,
@@ -213,10 +217,9 @@ impl VideoJobs {
             item.scale.max(1.0),
             settings.gif_fps,
             settings.gif_width.min(info.width),
-            &mut progress,
-            &cancel,
+            &mut Self::progress(id),
+            &job.cancel,
         );
-        self.end(id);
         let size = result.inspect_err(|_| {
             let _ = std::fs::remove_file(&target);
         })?;

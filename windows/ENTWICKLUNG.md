@@ -34,10 +34,9 @@ cargo check -p knips --features dev --target x86_64-pc-windows-msvc       # Wind
 ```
 Der Windows-Check braucht ein Windows-Ziel (`rustup target add x86_64-pc-windows-msvc`) und für
 `tauri-build` einen Ressourcen-Compiler (`llvm-rc`; zum reinen Prüfen genügt eine Attrappe, die eine leere
-Datei schreibt). Homebrew-Rust hat kein rustup — eine eigene Toolchain mit `CARGO_HOME`/`RUSTUP_HOME`
-anlegen. Liegt seit 20.10.2026 in `~/.knips-rust` (`RUSTUP_HOME=~/.knips-rust/rustup`, Cargo aus
-`~/.knips-rust/cargo/bin`, Ziel installiert; `llvm-rc` aus `/opt/homebrew/opt/llvm@22/bin` in den PATH,
-eigenes `CARGO_TARGET_DIR`, damit sich Homebrew- und rustup-Compiler nicht gegenseitig neu bauen).
+Datei schreibt). Homebrew-Rust hat kein rustup — dann eine eigene Toolchain mit `CARGO_HOME`/`RUSTUP_HOME` anlegen und
+ein eigenes `CARGO_TARGET_DIR` nehmen, damit sich die beiden Compiler nicht gegenseitig neu bauen. Attrappe und
+Windows-Prüfung laufen mit zwei Zielordnern gleichzeitig.
 
 ## Oberfläche
 
@@ -63,15 +62,19 @@ im Fenster.
   Hinweis (Windows meldet die Freigabe für Desktop-Apps nicht). Offene Schritte zählen in der Seitenleiste.
   Bereiche: `SETTINGS_PANES` in `commands.rs` = `Pane` in `support.ts`.
 - **Dialoge** (Einwilligung `src/consent`, Link-Rückfrage `src/links`, „Alle Originale löschen?“): `DialogCard`
-  auf Papier. Die Rückfrage zeigt die Schutzzeit als leisen Fortschritt im Knopf „Aufnehmen“; Tastaturlogik,
-  Schutzzeit und `link_confirm_shown` sind davon unberührt. Größen: `CONSENT_SIZE` 480 × 400, Rückfrage 520 × 352.
+  auf Papier. Die Rückfrage zeigt die Schutzzeit als leisen Fortschritt im Knopf „Aufnehmen“ bzw. „Kopieren“; Tastaturlogik,
+  Schutzzeit und `link_confirm_shown` sind davon unberührt. Größen: `CONSENT_SIZE` 480 × 400, „Aufnahme per Link?“
+  520 × 366 (Platz für drei Zeilen Absender), „Text kopieren?“ 520 × 396.
 - Die Fragen „Druck-Taste übernehmen?“, „Endgültig löschen?“ und Fehlermeldungen sind noch native
   Windows-Dialoge (`tauri_plugin_dialog`).
 - Im Browser prüfen: `pnpm dev`, `node scripts/shot.mjs "/settings/start" …`; Attrappen-Schalter in der Adresse:
   `?fehlt` (Bereit-Check mit offenen Schritten), `?bereit` (alles erledigt), `nomedia`, `nohevc`, im Verlauf `?leer`,
   in den Tastaturkürzeln `?aufnahme` (wartet ohne Ende), `?ungueltig` (meldet eine Eingabe, die keine Taste ist) und
   `?einzeltaste` (nimmt Pos1 auf, mit Hinweis), jeweils mit `--click='[data-hotkey=captureFullscreen]'`. Dunkel: Systemmodus des Browsers (die Attrappe steht auf „System“), in
-  `shot.mjs` mit `--dark`.
+  `shot.mjs` mit `--dark`. Rückfrage per Link mit Absender: `?sender=…`.
+- Abläufe im Browser prüfen (gegen `pnpm dev`, brechen bei einem Fehler mit Meldung ab): `node scripts/editor-safety.mjs
+  <ordner>` und `node scripts/video-safety.mjs <ordner>` (siehe „Zensur ist fertig, bevor etwas hinausgeht“);
+  `scripts/editor-interact.mjs` und `scripts/video-interact.mjs` spielen alle Werkzeuge durch und fotografieren sie.
 
 ## Selbsttests
 
@@ -82,21 +85,21 @@ Alle zusammen: `scripts/selftest.ps1` (macht die CI). Nur einige in der CI, ohne
 | Test | prüft |
 |---|---|
 | `detect` | Texterkennung + Auto-Zensur am Testbild (E-Mail, IBAN, Telefon, Schlüssel); dazu ein hohes (1×6) und ein breites (4×1) Bild aus Kopien des Testbilds: jede Kopie muss alle vier Arten liefern, keine doppelten Funde (Kacheln statt Verkleinern, `detect-hoch/breit-funde.png`) |
-| `output` | Ausgabe „Automatisch“ (Schrift und Flächen bei 200 % und 150 % in voller Auflösung mit Farbtabelle, Foto bei 200 % → Bildschirmgröße und bei 150 % unverändert, 100 % verlustfrei, Eintrag nachgezogen, Original verlustfrei) sowie „Bildschirmgröße“ und „Volle Auflösung“; PNG/JPEG, Editor-Speichern, „Text kopieren“ ohne Zensiertes (Karte) und ohne Zensiertes/Weggeschnittenes (Editor-Regel `visible_text`); Speichern in eine blockierte Datei meldet einen Fehler und lässt sie unverändert |
+| `output` | Ausgabe „Automatisch“ (Schrift und Flächen bei 200 % und 150 % in voller Auflösung mit Farbtabelle, Foto bei 200 % → Bildschirmgröße und bei 150 % unverändert, 100 % verlustfrei, Eintrag nachgezogen, Original verlustfrei) sowie „Bildschirmgröße“ und „Volle Auflösung“; PNG/JPEG, Editor-Speichern, „Text kopieren“ (Karte und Editor: Texterkennung auf dem gerenderten Bild) ohne Zensiertes und ohne Weggeschnittenes; Speichern in eine blockierte Datei meldet einen Fehler und lässt sie unverändert |
 | `selection` | Auswahl-Overlay offscreen (Bereich, Fenstermodus, Aufnahme, Text, Scroll, kleine Auswahl) und Aufnahmerahmen (`render_frame_offscreen`: Video Aufnahme-Rot, Scroll Königsblau hell); Pixelprüfung der Farben aus `overlay/brand.rs` (einzige Stelle für Overlay-Farben in Rust, Werte wie `tokens.css`) |
 | `capture` | echte Standbilder aller Monitore, Fensterliste, Fensteraufnahme, Bereichsaufnahme (nur Maße) |
 | `record [s]` | echte Bildschirmaufnahme mit kreisender Maus, Dauer und Größe; Export der Aufnahme ≥ 24 fps (Datei wird gelöscht) |
 | `track` | mitlaufender Balken in scrollendem Testvideo deckt zu jedem Zeitpunkt ab |
-| `video` | MP4-Export mit Kürzen + Balken, GIF-Export, Auto-Zensur im Video; Quelle mit variabler Bildrate (wie eine Aufnahme, Ø 9 fps): wirksam ≈ 30 fps, Export ≥ 24 fps, jedes Exportbild zeigt das Quellbild seiner Zeit |
+| `video` | MP4-Export mit Kürzen + Balken, GIF-Export, Auto-Zensur im Video; Quelle mit variabler Bildrate (wie eine Aufnahme, Ø 9 fps): wirksam ≈ 30 fps, Export ≥ 24 fps, jedes Exportbild zeigt das Quellbild seiner Zeit; eine einzige neue Zeile in sonst stehendem Bild wird gelesen und zensiert, unveränderte Bilder nicht noch einmal gelesen |
 | `perf` | Zeiten: Standbild, 1×+PNG, Texterkennung |
 | `hotkeys` | Kürzel über RegisterHotKey und Tastatur-Hook mit simulierten Tastendrücken (auch Druck, Win-Kombination, einzelne Tasten Pos1 und F8); ein Loslassen, das den Hook nie erreicht hat, blockiert das Kürzel nicht (nach 2,5 s zählt der nächste Druck wieder, eine eben gemeldete Taste bleibt Wiederholung); hat ein anderes Programm das Kürzel (`hotkeys::occupy`), übernimmt der Hook Strg+Alt+F10, Ende bleibt nicht registriert und löst nichts aus, wieder frei löst es aus; Tastennamen und AltGr-Erkennung auf dem deutschen und US-Layout (`probe_layout` lädt sie kurz) |
 | `hotkeyrecord` | Kürzel ändern wie ein Nutzer: Einstellungen → Tastaturkürzel, Knopf anklicken (im Fenster und einmal mit simulierter Maus), Tasten per `SendInput` als fremde Eingabe (nicht `OWN_INJECT`). Nur „A“, Umschalt+A, Pos1, Strg+Umschalt+K/L, Umschalt+F7 und Entf: Ereignis `hotkey-recorded`, Einstellung, Anzeige, das neue Kürzel löst aus, das alte nicht mehr; einzelne Tasten zum Tippen mit Hinweis „… wirkt jetzt überall“ (`data-hotkey-note`), Kombinationen und F-Tasten ohne; Pos1 kommt in der Seite im Vordergrund nicht an, eine freie Taste schon; Ende, das ein anderes Programm hat (`hotkeys::occupy`), steht als „Von einer anderen App belegt“ da, wieder frei löst es aus; ein Zeichen per Unicode-Eingabe (VK_PACKET, keine Taste) → `invalid` mit Rückmeldung unter dem Kürzel, die Aufnahme läuft weiter; Esc bricht ab, Rücktaste entfernt, zweiter Klick beendet; Fokus weg oder Fenster zu beendet die Aufnahme; Druck (Hook-Kürzel) löst aus, während die Einstellungen vorn sind. Jede Taste mit Zahl der Hook-Aufrufe im Log. Ausführen ist durch eine Liste ersetzt, nimmt nie auf. Bilder `kuerzel-*.png` (auch dunkel) |
-| `overlay` | das echte Auswahl-Overlay mit simulierter Maus/Tastatur: Ziehen, Umschalt-Quadrat, Esc, Eingabe, Leertaste + Fensterklick — nur auf Rechnern ohne Nutzer (CI) |
-| `clipboard` | echte Zwischenablage: Bild verzögert anbieten (PNG/JPEG) und zurücklesen; privates Kopieren (nach der Aufnahme) vom Verlauf/Cloud ausgeschlossen und trotzdem einfügbar — nur für die CI |
+| `overlay` | das echte Auswahl-Overlay mit simulierter Maus/Tastatur: Ziehen, Umschalt-Quadrat, Esc, Eingabe, Leertaste + Fensterklick; per Link geöffnet zählen Eingabe und Ziehen erst nach der Schutzzeit, eine beim Erscheinen schon gehaltene Eingabetaste nimmt nichts auf — nur auf Rechnern ohne Nutzer (CI) |
+| `clipboard` | echte Zwischenablage: Bild verzögert anbieten (PNG/JPEG) und zurücklesen; privates Kopieren (nach der Aufnahme) vom Verlauf/Cloud ausgeschlossen und trotzdem einfügbar; die neue Fassung einer Aufnahme ersetzt ihr Bild (bleibt privat), Inhalt eines anderen Programms und späterer eigener Text bleiben unberührt; `flush` liefert angekündigte Bilder vor dem Beenden aus — nur für die CI |
 | `telemetry` | Nutzungsstatistik gegen einen lokalen Server (127.0.0.1): in Sandbox/CI aus, ohne Zustimmung nichts, Zustimmung → Ereignisse → Senden (Nutzlast, Erlaubt-Liste, Deckel 10000) → Zähler zurückgesetzt, Fehler behält Zähler, Widerruf löscht Kennung + Zähler; Nutzlast als `telemetry-payload.json` |
-| `render` | Renderer der Oberfläche — gleiche Dokumente wie `SelfTest.render` auf dem Mac (Vergleich: `tests/vergleich/mac-render-*.png`); „Text kopieren“ der Seite (`src/editor/text.ts`) = `textlayout::visible_text` (feste Fälle + erkannte Zeilen des Testbilds) |
+| `render` | Renderer der Oberfläche — gleiche Dokumente wie `SelfTest.render` auf dem Mac (Vergleich: `tests/vergleich/mac-render-*.png`) |
 | `ui` | alle Fenster mit Beispieldaten, je ein Bild, auch `einwilligung.png`, `link-rueckfrage.png` und Allgemein/Datenschutz/Über Knips nach unten gescrollt (`…-unten.png`); Einstellungen (alle 9 Bereiche, Start mit Bereit-Check), Einwilligung, Link-Rückfrage und Verlauf zusätzlich dunkel (`…-dunkel.png`), je Fenster `data-theme` passend zur Einstellung; danach keine der gezeigten Aufnahmen im WebView2-Profil (`EBWebView`), Diagnose mit einem Fenster ohne InPrivate. Maßstab ist `../docs/design.md`; Mac-Vergleichsbilder liefern die Selbsttests der Mac-App |
-| `links` | Rückfrage vor knips://fullscreen/last/record (wie `links` auf dem Mac): ohne Einstellung erst Rückfrage, weiterer Link verfällt, Esc/Schließen/Abbrechen = nichts, Aufnehmen erst nach der Schutzzeit (Rust und Oberfläche), gehaltene ⏎ / Wiederholungen / ⏎ ohne Loslassen / ⏎ direkt nach Tippen bestätigen nichts, „Nicht mehr fragen“ vor der Schutzzeit gesperrt und nur mit Aufnehmen, Stoppen und eigener Weg direkt; zweiter Start (`app::second_instance` → Deep-Link-Plugin) und Erststart mit `knips://pin` (Kindprozess) je genau ein Aufruf; mit Einstellung direkt; Schalter in Allgemein. Ausführen ist durch eine Liste ersetzt, nimmt nie auf. Bilder: `link-rueckfrage-*.png`, `link-einstellung-allgemein.png` |
+| `links` | Rückfrage vor knips://fullscreen/last/record (wie `links` auf dem Mac): immer erst Rückfrage, weiterer Link verfällt, Esc/Schließen/Abbrechen = nichts, Aufnehmen erst nach der Schutzzeit (Rust und Oberfläche), gehaltene ⏎ / Wiederholungen / ⏎ ohne Loslassen / ⏎ direkt nach Tippen bestätigen nichts, Stoppen und eigener Weg direkt; jede Aufnahme trägt die Quelle „Link“; Absender in der Rückfrage (zweiter Start aus der eigenen EXE → „Knips“); „Text kopieren?“ mit Vorschau: erst „Kopieren“ legt den Text ab, Abbrechen nichts; zweiter Start (`app::second_instance` → Deep-Link-Plugin) und Erststart mit `knips://pin` (Kindprozess) je genau ein Aufruf. Aufnehmen und Kopieren sind durch Listen ersetzt (`links::Effects`), nimmt nie auf. Bilder: `link-rueckfrage-*.png`, `link-text-kopieren*.png` |
 | `nomedia` | Windows N/KN ohne Media Feature Pack (simuliert, `KNIPS_TEST_NO_MEDIA`): Importtabelle der knips.exe (mfplat/mfreadwrite/mf nur verzögert), alle Videofunktionen melden den Hinweis statt abzustürzen, Video-Kürzel zeigt Hinweis statt Auswahl, Screenshot geht; Bilder `einstellungen-aufnahme-ohne-media.png`, `menu-ohne-media.png` |
 | `oldwin` | Windows vor 10 2004 (simuliert, `KNIPS_TEST_OLD_WINDOWS`): kein `WDA_EXCLUDEFROMCAPTURE`, eigene Fenster für das Standbild verhüllt (`DWMWA_CLOAK`, nicht ausgeblendet), Standbild zeigt dort, was dahinter liegt (Vergleich mit einem Bild ohne die Einstellungen), danach wieder sichtbar; Aufnahmerahmen ohne Ausschluss |
 | `firstshot` | das allererste Standbild eines frischen Prozesses über einer Testfläche mit Farbbalken (nur GDI): Kindprozess ohne App (`firstshot-roh`: erstes `freeze`, rohe Meldungen frischer Desktop-Duplication-Sitzungen, auch bei bewegtem Zeiger), derselbe mit simulierter leerer erster Meldung (`KNIPS_TEST_DDA_EMPTY_FIRST`: wird verworfen, Bild stimmt trotzdem), dann zweimal der Weg der Druck-Taste in der App (`Coordinator::perform` → Standbild → Overlay): Standbild zeigt 8/8 Balken, und eine zweite Sitzung fotografiert den Bildschirm, während das Overlay erscheint (im Test nicht ausgeschlossen) — nur abgedunkelt, nie schwarz; dazu das Overlay offscreen aus dem ersten Standbild. Nur ohne Nutzer (CI) |
@@ -142,18 +145,30 @@ zweiten Start oder Startargument immer als „von außen“ (`app::handle_url` �
 bevor `on_open_url` angemeldet ist (ungehört) — `app::first_start` führt es aus. Mit dem Feature `deep-link`
 liefe jeder Link beim zweiten Start doppelt (Menü auf und zu, zwei Pins, zwei Aufnahmen).
 
-Was sofort aufnimmt — `fullscreen`, `last`, `record` (nur Start) — fragt erst nach: Fenster „Aufnahme per
-Link?“ (`#/link-confirm/<befehl>`, Label `link-confirm-<n>`, schwebend, Texte wie auf dem Mac). Schutzzeit
-0,6 s ab Sichtbarkeit: Die Oberfläche fragt `link_confirm_shown`, bis Rust das Fenster als sichtbar bestätigt;
-erst ab da zählen Rust (`LinkGate::shown`) und die Oberfläche. Vorher nimmt Rust kein „Aufnehmen“ an.
+Was sofort aufnimmt — `fullscreen`, `last`, `record` (nur Start) — fragt **immer** erst nach: Fenster „Aufnahme per
+Link?“ (`#/link-confirm/<befehl>`, Label `link-confirm-<n>`, schwebend, Texte wie auf dem Mac), mit Aktion und
+Absender. Schutzzeit 0,6 s ab Sichtbarkeit: Die Oberfläche fragt `link_confirm_shown`, bis Rust das Fenster als sichtbar
+bestätigt; erst ab da zählen Rust (`LinkGate::shown`) und die Oberfläche. Vorher nimmt Rust kein „Aufnehmen“ an.
 Oberfläche: jede getippte Taste (außer ⏎/Esc/Tab/Umschalttasten) startet die Schutzzeit neu; ⏎ zählt nur als
 frischer Druck (keine Wiederholung, und war ⏎ vor Ablauf unten, erst nach dem Loslassen); der Browser löst
-Knöpfe per ⏎ nie selbst aus; ⏎ auf „Abbrechen“ = Abbrechen; „Nicht mehr fragen“ ist vor der Schutzzeit
-gesperrt und gilt nur mit „Aufnehmen“. Esc/Schließen/„Abbrechen“ verwerfen immer. Höchstens eine Rückfrage zur
-Zeit; weitere Links verfallen und holen sie NICHT erneut nach vorn (Mac: schon — unter Windows würde das den
-Fokus mitten ins Tippen ziehen). Einstellungen → Allgemein → „Aufnahmen per Link ohne Rückfrage“
-(`linkCaptureWithoutConfirm`, Standard aus). Kürzel, Menü-Panel, Taskleisten-Symbol und Selbsttests rufen
-`Coordinator::perform` direkt auf, ohne Rückfrage; Stoppen einer Aufnahme läuft auch per Link direkt.
+Knöpfe per ⏎ nie selbst aus; ⏎ auf „Abbrechen“ = Abbrechen. Esc/Schließen/„Abbrechen“ verwerfen immer. Höchstens eine
+Rückfrage zur Zeit; weitere Links verfallen und holen sie NICHT erneut nach vorn. Kürzel, Menü-Panel, Taskleisten-Symbol
+und Selbsttests rufen `Coordinator::perform` direkt auf, ohne Rückfrage; Stoppen einer Aufnahme läuft auch per Link direkt.
+
+Abschalten lässt sich die Rückfrage bewusst nicht: Die Einstellung läge in `settings.json`, die jedes Programm umschreiben
+kann (bis 1.0.2 `linkCaptureWithoutConfirm`; der Schlüssel zählt nicht mehr und verschwindet beim nächsten Speichern).
+
+**Absender:** Den Link öffnet das Programm, das den zweiten Knips-Prozess startet. Dieser wartet, solange der erste
+`second_instance` bearbeitet — `system::second_start_sender` sucht ihn so lange (gleiche Programmdatei, anderer Prozess), nimmt
+dessen Elternprozess und liest die Beschreibung aus der Programmdatei („Google Chrome“), sonst den Dateinamen
+(`links::describe_sender`). Vermittler von Windows (`svchost`, `RuntimeBroker` …) nennt Knips nicht. Der Name ist fälschbar
+und nur Information.
+
+**Quelle „Link“** (`links::CaptureSource`) geht mit jeder Aufnahme mit: Per Link geöffnete Overlays (`area`, `window`, `text`,
+`scroll`, auch `last`/`record` nach der Rückfrage) nehmen ⏎ und Klicks erst nach der Schutzzeit an (`overlay::present(…, guard, …)`,
+gemessen ab dem sichtbaren Overlay). Per Link aufgenommene Bilder und Videos kommen nie von selbst in die Zwischenablage;
+per Link erfasster Text erst nach „Text kopieren?“ mit Vorschau (`Links::ask_text`). `knips://pin` nimmt aus der
+Zwischenablage nur Bilddaten und Bilddateien.
 
 **IPC nur so weit wie nötig.** `build.rs` listet alle eigenen Befehle (`AppManifest::commands` → Berechtigungen
 `allow-<befehl>`, generiert in `src-tauri/permissions/autogenerated/`, nicht eingecheckt). Damit darf jedes
@@ -174,6 +189,23 @@ Ablageordner nur die Dateien eigener Aufnahmen (`allow_item_files`). Einstellung
 `ms-settings:…` (`knips_core::links::allowed_external_url`). CSP in `tauri.conf.json`: Skripte nur `'self'`,
 Bilder/Videos zusätzlich Asset-Protokoll, `data:`, `blob:`; Verbindungen nur IPC. Testbild und simulierte
 Eingaben (`sample`, `testinput`) gibt es unter Windows nur mit Feature `dev`.
+
+## Zensur ist fertig, bevor etwas hinausgeht
+
+Wie auf dem Mac: Auto-Zensur, ein Klick auf Text und das Anpassen gezogener Balken brauchen die Texterkennung. Solange davon
+etwas läuft, warten Kopieren, Fertig, Schließen, Anpinnen, Speichern und „Text kopieren“; die Einblendung sagt, was danach
+kommt („Suche nach sensiblen Daten … · wird danach gespeichert und geschlossen“). Scheitert die Texterkennung, steht da „Text nicht
+lesbar — bitte von Hand zensieren“, und die wartende Aktion läuft nicht von allein. Früher galt ein Fehler als „nichts gefunden“,
+und „Fertig“ speicherte das Bild ohne die gesuchten Stellen.
+
+- **Bild-Editor** (`src/editor/model.ts`: `waitUntilCensored`, `Editor.tsx`): Vor dem Erkennen gezogene Balken rasten nach, sobald der
+  Text da ist; ein Schritt ohne Änderung kommt nicht in „Widerrufen“.
+- **Video-Editor** (`src/video/model.ts`: `job`, `saveWhenIdle`): ein Vorgang zur Zeit (Auto-Zensur, Folgen, Speichern, GIF), „Abbrechen“
+  neben dem Fortschritt beendet ihn (`video_cancel`, `VideoJobs`). Scheitert er oder wird er abgebrochen, wird nichts
+  kopiert und nichts geschlossen. Ohne Änderung schreibt „Fertig“ das Video nicht noch einmal. `store::save_video` schreibt erst neben
+  die Datei und ersetzt sie dann, danach kommt der Bearbeitungsstand.
+- **Auto-Zensur im Video** (`videodetect`, `signature.rs`): vergleicht aufeinanderfolgende Bilder Punkt für Punkt auf 512 × 288 und liest nur
+  veränderte. Der frühere Mittelwert auf 32 × 18 übersah eine einzelne neue Zeile. Fehler der Texterkennung brechen ab.
 
 ## Verteilung
 
@@ -323,9 +355,14 @@ Bis 1.0.0 lagen die Originale im Installationsordner und die Einstellungen in `%
   (`shell::can_trash`: Netzlaufwerk, Wechseldatenträger, „sofort löschen“, Richtlinie) → erst Rückfrage
   „Endgültig löschen?“ (`store::delete_item`). Klappt der Papierkorb nicht, bleibt die Datei liegen.
 - **Zwischenablage:** Das automatische Kopieren nach der Aufnahme (noch unzensiert) ist privat
-  (`clipboard::set_image_private`: `ExcludeClipboardContentFromMonitorProcessing`,
+  (`set_item_image(…, private)`: `ExcludeClipboardContentFromMonitorProcessing`,
   `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`) — nicht in Win+V, nicht in der
-  Cloud. Kopieren aus Karte, Editor und Pin bleibt normal.
+  Cloud. Kopieren aus Karte, Editor und Pin bleibt normal. Knips merkt sich, welche Aufnahme es zuletzt hineingelegt hat
+  (`clipboard::set_item_image`): Speichert der Editor sie und hat seitdem niemand etwas anderes kopiert, ersetzt
+  `replace_image` das unzensierte Bild durch die neue Fassung. Geprüft wird bei geöffneter Zwischenablage, dazwischen kann
+  also niemand etwas ablegen. Hält ein anderes Programm die Zwischenablage fest, meldet Knips das statt „Kopiert“. Bilder
+  sind nur angekündigt und werden erst beim Einfügen erzeugt — vor dem Beenden liefert `flush` sie aus (`RunEvent::Exit`,
+  vor einer Aktualisierung), sonst wäre die Zwischenablage danach leer.
 - **Bildschirmübertragungen (Teams, Discord, OBS):** Knips-Fenster sind für andere Apps sichtbar wie jedes
   andere Fenster (bis 1.0.0 waren alle per `WDA_EXCLUDEFROMCAPTURE` aus jeder Aufnahme ausgeschlossen — Discord
   zeigte Knips nicht). Aus Knips' eigenen Bildern bleiben sie trotzdem heraus (Regeln in `wm.rs`):
@@ -341,10 +378,9 @@ Bis 1.0.0 lagen die Originale im Installationsordner und die Einstellungen in `%
 - **WebView2:** Alle Fenster laufen InPrivate (`wm::Spec::incognito`) — Originale, Vorschaubilder und
   Videos, die über das Asset-Protokoll geladen werden (Tauri schickt kein `Cache-Control`), landen nicht
   im Festplatten-Cache von `EBWebView`. Folge: `localStorage` gilt nur bis zum Beenden.
-- **Text kopieren:** Karte = Texterkennung auf der gespeicherten (zensierten) Datei; Editor = erkannte
-  Zeilen des Originals, gefiltert nach `src/editor/text.ts` (gleiche Regel wie `textlayout::visible_text`):
-  jede Überschneidung mit einer Zensur → „████“, Wörter außerhalb des Zuschnitts fallen weg,
-  angeschnittene → „████“, Zeilen ohne Wortboxen fallen bei Berührung weg.
+- **Text kopieren:** immer Texterkennung auf der gerenderten Fassung — Karte: die gespeicherte Datei, Editor: das Bild,
+  wie es gerade aussieht (`editor_copy_text`, mit Zuschnitt und Zensur). Was verdeckt oder weggeschnitten ist, sieht die
+  Texterkennung nicht. Bis 1.0.2 filterte der Editor stattdessen die Zeilen des Originals nach der Lage der Balken.
 - **Deinstallation** (`src-tauri/installer-hooks.nsh` über `bundle.windows.nsis.installerHooks`): gibt
   die Druck-Taste immer an Windows zurück, wenn Knips sie übernommen hat (Vermerk `HKCU\Software\Knips`:
   `PrintScreenKeyTaken`, `PrintScreenKeyOriginal`, geschrieben von `hotkeys::set_snipping_key`; für
@@ -395,6 +431,9 @@ Installer, fremder Schlüssel, Version passt nicht zur Signatur, gleiche/ältere
 Testkanal); Job `signatur`: `latest.json` über den Authenticode-signierten Installer erzeugt und geprüft.
 Noch offen: ein echtes Update von GitHub (erst zwischen zwei veröffentlichten Versionen mit Updater möglich),
 Proxy- und Firmennetze.
+
+25.12.2026: Links, Zwischenablage und das Warten auf die Zensur arbeiten wie auf dem Mac (Rückfrage ohne Schalter, Absender,
+Quelle „Link“, Text erst nach Rückfrage; zensierte Fassung ersetzt das Original in der Zwischenablage).
 
 ## Windows-Ausgaben und ältere Versionen
 

@@ -259,9 +259,6 @@ pub struct Settings {
     pub disabled_hotkeys: BTreeSet<HotkeyAction>,
     pub hotkeys: BTreeMap<HotkeyAction, KeyCombo>,
     pub launch_at_login: bool,
-    /// knips://fullscreen, knips://last und knips://record (Start) ohne Rückfrage ausführen (standardmäßig
-    /// aus, weil jede App und jede Webseite solche Links öffnen kann — siehe `links`).
-    pub link_capture_without_confirm: bool,
     /// Alle Knips-Fenster aus Bildschirmübertragungen und fremden Aufnahmen heraushalten (Teams, Discord, OBS …),
     /// z. B. damit unzensierte Originale im Editor nicht im Stream landen. Standardmäßig aus: Dann sehen andere
     /// Apps Knips wie jedes andere Fenster; nur Knips' eigene Bilder und Videos lassen Knips-Fenster weg.
@@ -286,7 +283,7 @@ pub const EDITOR_TOOLS: [&str; 10] = ["select", "arrow", "rectangle", "ellipse",
 
 /// Felder, die das Einstellungsfenster über `set_settings` ändern darf. Alles andere (Kürzel, interne
 /// Merker, Nutzungsstatistik) ändert nur Rust selbst.
-pub const SETTINGS_WINDOW_FIELDS: [&str; 28] = [
+pub const SETTINGS_WINDOW_FIELDS: [&str; 27] = [
     "saveFolder",
     "copyToClipboard",
     "showQuickAccess",
@@ -311,7 +308,6 @@ pub const SETTINGS_WINDOW_FIELDS: [&str; 28] = [
     "retentionDays",
     "disabledHotkeys",
     "launchAtLogin",
-    "linkCaptureWithoutConfirm",
     "hideFromScreenSharing",
     "appearance",
     "autoUpdate",
@@ -511,7 +507,6 @@ impl Default for Settings {
             disabled_hotkeys: BTreeSet::new(),
             hotkeys: Settings::default_hotkeys(),
             launch_at_login: false,
-            link_capture_without_confirm: false,
             hide_from_screen_sharing: false,
             appearance: Appearance::System,
             auto_update: true,
@@ -594,9 +589,11 @@ mod tests {
         // Fehlende Felder → Standardwerte
         let partial: Settings = serde_json::from_str(r#"{"playSound": false}"#).unwrap();
         assert!(!partial.play_sound && partial.copy_to_clipboard);
-        // Links nehmen ohne Einstellung nie ohne Rückfrage auf, auch mit alter settings.json ohne das Feld.
-        assert!(!s.link_capture_without_confirm && !partial.link_capture_without_confirm);
-        assert!(json.contains(r#""linkCaptureWithoutConfirm":false"#));
+        // „Aufnahmen per Link ohne Rückfrage“ (bis 1.0.2) gibt es nicht mehr: Eine alte settings.json lädt, der
+        // Schlüssel zählt nicht und wird nicht wieder geschrieben.
+        let old: Settings = serde_json::from_str(r#"{"linkCaptureWithoutConfirm": true}"#).unwrap();
+        assert_eq!(old, s);
+        assert!(!json.contains("linkCapture"));
         // Knips-Fenster sind für Bildschirmübertragungen standardmäßig sichtbar, auch mit alter settings.json.
         assert!(!s.hide_from_screen_sharing && !partial.hide_from_screen_sharing);
         assert!(json.contains(r#""hideFromScreenSharing":false"#));
@@ -654,14 +651,13 @@ mod tests {
             "playSound": false,
             "quickAccessSeconds": 3600,
             "redactStyle": "blur",
-            "linkCaptureWithoutConfirm": true,
             "hideFromScreenSharing": true,
             "autoUpdate": false,
             "disabledHotkeys": ["captureArea"],
             "saveFolder": r"D:\Screenshots\Knips",
         });
         let next = s.patched(&patch, all).unwrap();
-        assert!(!next.play_sound && next.link_capture_without_confirm && next.hide_from_screen_sharing && !next.auto_update);
+        assert!(!next.play_sound && next.hide_from_screen_sharing && !next.auto_update);
         assert_eq!(next.quick_access_seconds, 3600);
         assert_eq!(next.redact_style, RedactStyle::Blur);
         assert_eq!(next.save_folder, r"D:\Screenshots\Knips");
@@ -669,7 +665,7 @@ mod tests {
         // leerer Ablageordner = Standard; unveränderter Ordner wird nicht erneut geprüft
         assert!(next.patched(&json!({ "saveFolder": "" }), all).is_ok());
         // nicht erlaubte Felder (Kürzel, interne Merker, Nutzungsstatistik, Unbekanntes)
-        for key in ["hotkeys", "didFirstLaunch", "askedShortcutTakeover", "tookSnippingKey", "updateLastCheck", "settingsVersion", "editor", "telemetryConsent", "telemetryInstallId", "unbekannt"] {
+        for key in ["hotkeys", "didFirstLaunch", "askedShortcutTakeover", "tookSnippingKey", "updateLastCheck", "settingsVersion", "editor", "telemetryConsent", "telemetryInstallId", "linkCaptureWithoutConfirm", "unbekannt"] {
             assert!(s.patched(&json!({ key: true }), all).is_err(), "{key}");
         }
         // falsche Typen, unbekannte Auswahlwerte, Bereiche, kein Objekt
@@ -697,7 +693,7 @@ mod tests {
         }
         // Editoren dürfen nur den Zensurstil ändern
         assert_eq!(s.patched(&json!({ "redactStyle": "pixelate" }), &EDITOR_WINDOW_FIELDS).unwrap().redact_style, RedactStyle::Pixelate);
-        for key in ["linkCaptureWithoutConfirm", "hideFromScreenSharing", "saveFolder", "launchAtLogin", "autoUpdate"] {
+        for key in ["hideFromScreenSharing", "saveFolder", "launchAtLogin", "autoUpdate"] {
             assert!(s.patched(&json!({ key: true }), &EDITOR_WINDOW_FIELDS).is_err(), "{key}");
         }
         assert!(s.patched(&json!({ "playSound": false }), &[]).is_err());

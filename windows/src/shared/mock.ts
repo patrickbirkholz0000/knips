@@ -35,7 +35,6 @@ export const mockSettings: Settings = {
     toggleRecording: { vk: 0x2c, mods: 4 },
   },
   launchAtLogin: true,
-  linkCaptureWithoutConfirm: false,
   hideFromScreenSharing: false,
   appearance: "system",
   autoUpdate: true,
@@ -121,6 +120,10 @@ if (!inTauri) {
     throw "Erst die offenen Editoren schließen.";
   });
   registerMock("link_confirm_shown", () => true);
+  registerMock("link_confirm_info", () => ({
+    sender: new URLSearchParams(location.hash.split("?")[1] ?? "").get("sender"),
+    text: "Kundendaten\nName: Erika Mustermann\nE-Mail: erika.mustermann@example.com\nTelefon: +49 170 1234567\nIBAN: DE89 3704 0044 0532 0130 00\nBestellung #48213 wurde am 03.10. versendet und ist unterwegs.\nHinweis: Lieferzeit 2–3 Werktage, Sendungsverfolgung folgt per Mail.",
+  }));
   registerMock("link_confirm_decide", () => true);
   registerMock("set_settings", ({ patch }) => {
     settings = { ...settings, ...patch };

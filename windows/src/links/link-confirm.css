@@ -1,5 +1,5 @@
-/* Rückfrage vor Aufnahmen per knips://-Link — Dialog-Karte (docs/design.md)
-   (shared/ui DialogCard). Schutzzeit sichtbar: leiser Fortschritt im Knopf „Aufnehmen“. */
+/* Rückfrage vor Aufnahmen und Texten per knips://-Link — Dialog-Karte (docs/design.md)
+   (shared/ui DialogCard). Schutzzeit sichtbar: leiser Fortschritt im Hauptknopf. */
 html[data-view="link-confirm"] body {
   overflow: hidden;
 }
@@ -38,6 +38,23 @@ html[data-view="link-confirm"] body {
 .lc-hint {
   font-size: 12.5px;
   color: var(--k-ink-soft);
+}
+/* Vorschau: genau das käme in die Zwischenablage, auch unsichtbar Langes per Bildlauf. */
+.lc-preview {
+  height: 132px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-radius-card);
+  background: var(--k-surface-raised);
+  color: var(--k-ink);
+  font-family: var(--k-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .lc-confirm {
   position: relative;

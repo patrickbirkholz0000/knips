@@ -163,15 +163,17 @@ pub mod overlay {
 
     /// Auswahl-Overlay über allen Monitoren mit Standbild. Kehrt sofort zurück; `on_done` kommt
     /// genau einmal aus dem Overlay-Thread. Ziehen = Bereich (Umschalt = Quadrat), Leertaste =
-    /// Fenstermodus, Eingabe = ganzer Bildschirm, Esc/Rechtsklick = Abbruch.
+    /// Fenstermodus, Eingabe = ganzer Bildschirm, Esc/Rechtsklick = Abbruch. `guard`: So lange nach dem
+    /// Erscheinen wirken Klick und Eingabe noch nicht (Overlay per Link, `CaptureSource::arm_delay`).
     pub fn present(
         frozen: Vec<Frozen>,
         windows: Vec<WindowInfo>,
         purpose: Purpose,
         window_mode: bool,
+        guard: std::time::Duration,
         on_done: Box<dyn FnOnce(Selection) + Send>,
     ) -> Result<()> {
-        let _ = (windows, purpose, window_mode);
+        let _ = (windows, purpose, window_mode, guard);
         let monitor = frozen.first().map(|f| f.monitor.clone()).ok_or_else(|| anyhow::anyhow!("kein Bildschirm"))?;
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(150));
@@ -262,6 +264,24 @@ pub mod clipboard {
     use anyhow::Result;
     use knips_core::model::ImageFormat;
     use knips_core::RgbaImage;
+    use parking_lot::Mutex;
+
+    /// Was die Attrappe „enthält“ — nur im Speicher, damit Selbsttests den Ablauf prüfen können. Die echte
+    /// Zwischenablage des Rechners fasst sie nie an.
+    #[derive(Default)]
+    struct Content {
+        image: Option<(Arc<dyn ImageProvider>, Option<String>, bool)>,
+        disabled: bool,
+    }
+
+    static CONTENT: Mutex<Content> = Mutex::new(Content { image: None, disabled: false });
+
+    fn put(image: Option<(Arc<dyn ImageProvider>, Option<String>, bool)>) {
+        let mut content = CONTENT.lock();
+        if !content.disabled {
+            content.image = image;
+        }
+    }
 
     /// Bild, das erst beim Einfügen geliefert wird (Rendern/Kodieren läuft im Hintergrund).
     /// Die Methoden dürfen blockieren, bis die Arbeit fertig ist.
@@ -272,46 +292,66 @@ pub mod clipboard {
         fn image(&self) -> Option<Arc<RgbaImage>>;
     }
 
-    /// Sofort zurück; PNG, DIBV5 (und JFIF bei JPEG) werden erst bei Anfrage erzeugt
-    /// (verzögertes Rendern, `WM_RENDERFORMAT`). Bleibt auch nach Programmende gültig
-    /// (`WM_RENDERALLFORMATS`).
+    /// Sofort zurück; PNG, DIBV5 (und JFIF bei JPEG) werden erst bei Anfrage erzeugt (verzögertes Rendern,
+    /// `WM_RENDERFORMAT`). Damit das Bild das Programmende überlebt, vorher `flush` aufrufen.
     pub fn set_image(provider: Arc<dyn ImageProvider>) -> Result<()> {
-        let _ = provider;
+        put(Some((provider, None, false)));
         Ok(())
     }
 
-    /// Wie `set_image`, aber privat: nicht im Zwischenablageverlauf (Win+V), nicht in der Cloud-
-    /// Zwischenablage, von Verlaufsprogrammen übergangen. Für das automatische Kopieren direkt nach
-    /// der Aufnahme — das Bild ist dann noch unzensiert.
-    pub fn set_image_private(provider: Arc<dyn ImageProvider>) -> Result<()> {
-        let _ = provider;
+    /// Bild einer Aufnahme (`item` = ihre Kennung): Solange es darin liegt, ersetzt `replace_image` es durch
+    /// eine neuere Fassung. `private`: nicht im Zwischenablageverlauf (Win+V), nicht in der Cloud-
+    /// Zwischenablage, von Verlaufsprogrammen übergangen — für das automatische Kopieren direkt nach der
+    /// Aufnahme, das Bild ist dann noch unzensiert.
+    pub fn set_item_image(item: &str, provider: Arc<dyn ImageProvider>, private: bool) -> Result<()> {
+        put(Some((provider, Some(item.to_string()), private)));
         Ok(())
     }
+
+    /// Liegt noch das Bild der Aufnahme `item` in der Zwischenablage, das Knips hineingelegt hat? Dann durch
+    /// die neue Fassung ersetzen (der Ausschluss vom Verlauf bleibt, wie er war). `false`: Inzwischen liegt
+    /// etwas anderes darin — das bleibt unberührt.
+    pub fn replace_image(item: &str, provider: Arc<dyn ImageProvider>) -> Result<bool> {
+        let mut content = CONTENT.lock();
+        match content.image.as_mut().filter(|(_, tag, _)| tag.as_deref() == Some(item)) {
+            Some(image) => {
+                image.0 = provider;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Angekündigte Bilder jetzt ausliefern (vor dem Beenden), höchstens 3 s.
+    pub fn flush() {}
 
     /// Ist der aktuelle Inhalt vom Verlauf und der Cloud ausgeschlossen? (Selbsttest `clipboard`)
     pub fn is_private() -> bool {
-        false
+        CONTENT.lock().image.as_ref().is_some_and(|(_, _, private)| *private)
     }
 
     pub fn set_text(text: &str) -> Result<()> {
         log::info!("Zwischenablage (Attrappe): {} Zeichen", text.len());
+        put(None);
         Ok(())
     }
 
     /// Dateien zum Einfügen (CF_HDROP, „Kopieren“).
     pub fn set_files(paths: &[PathBuf]) -> Result<()> {
         let _ = paths;
+        put(None);
         Ok(())
     }
 
     /// Bild aus der Zwischenablage: PNG, sonst DIB(V5), sonst erste Bilddatei aus CF_HDROP.
     pub fn get_image() -> Option<RgbaImage> {
-        None
+        let provider = CONTENT.lock().image.as_ref().map(|(p, _, _)| p.clone())?;
+        provider.image().map(|image| image.as_ref().clone())
     }
 
     /// Selbsttests: Zwischenablage nie anfassen.
     pub fn set_disabled(disabled: bool) {
-        let _ = disabled;
+        CONTENT.lock().disabled = disabled;
     }
 }
 
@@ -727,6 +767,10 @@ pub mod testinput {
     pub fn key(vk: u32, mods: u32) {
         let _ = (vk, mods);
     }
+    /// Taste nur drücken (`down`) oder nur loslassen. Mehrmals drücken ohne Loslassen = gehaltene Taste.
+    pub fn hold(vk: u32, down: bool) {
+        let _ = (vk, down);
+    }
 
     /// Farben der Balken der Testfläche (`show_pattern`), von links nach rechts.
     pub const PATTERN_COLORS: [[u8; 3]; 8] = [
@@ -772,5 +816,16 @@ pub mod system {
             .iter()
             .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
             .unwrap_or_else(|| "de-DE".into())
+    }
+
+    /// Programm, das den gerade laufenden zweiten Start von Knips ausgelöst hat (knips://-Link), als Satzanfang.
+    /// Nur Information — wie sich ein Programm nennt, ist seine Sache.
+    pub fn second_start_sender() -> Option<String> {
+        None
+    }
+
+    /// Programm, das diesen Knips-Prozess gestartet hat (erster Start mit einem knips://-Link).
+    pub fn own_sender() -> Option<String> {
+        None
     }
 }

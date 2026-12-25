@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use knips_core::geometry::IRect;
+use knips_core::links::CaptureSource;
 use knips_platform::media::{RecordOptions, Recorder};
 use knips_platform::overlay::{FrameColor, FrameWindow};
 use knips_platform::{clipboard, Monitor};
@@ -100,6 +101,8 @@ struct Inner {
     full: bool,
     /// Zieldatei der laufenden Aufnahme.
     path: Option<std::path::PathBuf>,
+    /// Wer sie gestartet hat (per Link: nicht von selbst in die Zwischenablage).
+    source: CaptureSource,
 }
 
 impl Default for Inner {
@@ -115,6 +118,7 @@ impl Default for Inner {
             global: IRect::default(),
             full: false,
             path: None,
+            source: CaptureSource::User,
         }
     }
 }
@@ -164,7 +168,7 @@ impl Recording {
     }
 
     /// `rect`: monitor-lokal, physische Pixel.
-    pub fn begin(&self, monitor: Monitor, rect: IRect) {
+    pub fn begin(&self, monitor: Monitor, rect: IRect, source: CaptureSource) {
         let s = monitor.scale;
         if self.is_busy() || (rect.width as f64) < 16.0 * s || (rect.height as f64) < 16.0 * s {
             return;
@@ -192,6 +196,7 @@ impl Recording {
             inner.cancel = cancel.clone();
             inner.global = global;
             inner.full = full;
+            inner.source = source;
             if !full {
                 inner.frame = FrameWindow::show(global, FrameColor::Recording).ok();
             }
@@ -289,11 +294,11 @@ impl Recording {
             }
             Phase::Recording => {}
         }
-        let (recorder, monitor, scale, path) = {
+        let (recorder, monitor, scale, path, source) = {
             let mut inner = self.inner.lock();
             inner.phase = Phase::Finishing;
             inner.frame = None;
-            (inner.recorder.take(), inner.monitor.clone(), inner.scale, inner.path.clone().unwrap_or_default())
+            (inner.recorder.take(), inner.monitor.clone(), inner.scale, inner.path.clone().unwrap_or_default(), inner.source)
         };
         self.hide_window(CONTROLS);
         self.publish();
@@ -327,8 +332,10 @@ impl Recording {
                 Ok(item) => {
                     crate::telemetry::count("recording_saved");
                     let settings = k.settings.get();
-                    if settings.copy_to_clipboard {
-                        let _ = clipboard::set_files(&[std::path::PathBuf::from(&item.file_path)]);
+                    if settings.copy_to_clipboard && source == CaptureSource::User {
+                        if let Err(err) = clipboard::set_files(&[std::path::PathBuf::from(&item.file_path)]) {
+                            crate::coordinator::clipboard_busy(&err);
+                        }
                     }
                     if settings.show_quick_access {
                         k.cards.show(item, monitor.unwrap_or_else(knips_platform::monitors::at_cursor));

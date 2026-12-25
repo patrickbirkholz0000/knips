@@ -7,7 +7,7 @@ import {
   Scan, Trash2, Undo2, WandSparkles,
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, events, inTauri, itemTitle } from "../shared/ipc";
+import { api, inTauri, itemTitle } from "../shared/ipc";
 import { useBootstrap } from "../shared/hooks";
 import { preciseDuration } from "../shared/format";
 import type { RedactStyle, VideoSession } from "../shared/types";
@@ -37,7 +37,9 @@ export default function VideoEditor({ params }: { params: string[] }) {
 
   useEffect(() => {
     if (!session || !boot || model) return;
-    setModel(new VideoModel(session, boot.settings.redactStyle));
+    const created = new VideoModel(session, boot.settings.redactStyle);
+    if (!inTauri) (window as unknown as { __video?: VideoModel }).__video = created; // für scripts/video-safety.mjs
+    setModel(created);
   }, [session, boot, model]);
 
   useEffect(() => () => model?.shutdown(), [model]);
@@ -62,16 +64,38 @@ function Editor({ model, boot }: { model: VideoModel; boot: NonNullable<ReturnTy
   // Im Browser (Attrappe) zeigt `?ask=1` die Rückfrage beim Schließen, die sonst nur Tauri auslöst.
   const [askClose, setAskClose] = useState(() => !inTauri && location.hash.includes("ask=1"));
   const allowClose = useRef(false);
+  /** Ein Speichern ist angefordert — auch solange es noch auf die Auto-Zensur wartet. */
+  const saving = useRef(false);
+  const closeAfterSave = useRef(false);
   const settings = boot.settings;
   const sel = model.selected;
-  const busy = s.busy !== null;
+  const busy = model.busy;
 
-  const closeWindow = () => {
-    allowClose.current = true;
+  /** Schließen wie über den Knopf im Fensterrahmen: fragt bei ungespeicherten Änderungen. */
+  const requestClose = () => {
     if (inTauri) void getCurrentWindow().close();
+    else (window as unknown as { __closed?: boolean }).__closed = true;
   };
-  const saveAndClose = async () => {
-    if (await model.save()) closeWindow();
+  const discardAndClose = () => {
+    allowClose.current = true;
+    requestClose();
+  };
+
+  /** Speichert und schließt auf Wunsch. Läuft noch etwas (Auto-Zensur, „Folgen“, GIF), kommt das Speichern danach. */
+  const save = (close: boolean) => {
+    const note = close || closeAfterSave.current ? "wird danach gespeichert und geschlossen" : "wird danach gespeichert";
+    if (close) closeAfterSave.current = true;
+    if (saving.current) {
+      if (model.s.busyNote) model.set({ busyNote: note });
+      return; // Strg+S zweimal: ein Speichern genügt
+    }
+    saving.current = true;
+    void model.saveWhenIdle(note).then((ok) => {
+      saving.current = false;
+      // Währenddessen weiter bearbeitet? Dann fragt das Schließen nach.
+      if (ok && closeAfterSave.current) requestClose();
+      closeAfterSave.current = false;
+    });
   };
 
   // Titel und Schließen mit Rückfrage bei ungespeicherten Änderungen
@@ -81,44 +105,63 @@ function Editor({ model, boot }: { model: VideoModel; boot: NonNullable<ReturnTy
     const win = getCurrentWindow();
     void win.setTitle(document.title).catch(() => {});
     const off = win.onCloseRequested((e) => {
-      if (allowClose.current || !model.s.dirty) return;
+      if (allowClose.current) return;
+      if (saving.current) {
+        e.preventDefault();
+        save(true);
+        return;
+      }
+      if (model.isExporting) {
+        // Das GIF wird gerade geschrieben: erst fertig werden lassen. „Abbrechen“ steht daneben.
+        e.preventDefault();
+        if (model.s.busyNote) return;
+        model.set({ busyNote: "Fenster schließt danach" });
+        void model.waitUntilIdle().then((ok) => {
+          model.set({ busyNote: null });
+          if (ok) requestClose();
+        });
+        return;
+      }
+      if (!model.dirty) return;
       e.preventDefault();
       setAskClose(true);
     });
     return () => void off.then((f) => f());
   }, [model, s.item]);
 
-  // Speicheranforderung von außen (z. B. Schließen über die Taskleiste)
-  useEffect(() => {
-    const off = events.editorSaveRequest((id) => id === model.id && void model.save());
-    return () => void off.then((f) => f());
-  }, [model]);
-
-  // Tastatur: Leertaste, Entf, Esc, Pfeile, Strg+Z / S / Enter
+  // Tastatur: Leertaste, Entf, Esc, Pfeile, Strg+Z / S / W / Enter
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Rückfrage offen: Esc bricht ab, ⏎ und Leertaste gehören den Knöpfen darin.
+      if (askClose) {
+        if (e.key === "Escape") setAskClose(false);
+        return;
+      }
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === "z") {
+      const k = e.key.toLowerCase();
+      if (mod && k === "z") {
         e.preventDefault();
         model.undo();
-      } else if (mod && e.key.toLowerCase() === "s") {
+      } else if (mod && k === "s") {
         e.preventDefault();
-        if (!e.repeat) void model.save();
-      } else if (mod && e.key === "Enter") {
+        if (!e.repeat) save(false);
+      } else if (mod && k === "enter") {
         e.preventDefault();
-        if (!model.s.busy) void saveAndClose();
+        if (!e.repeat) save(true);
+      } else if (mod && k === "w") {
+        e.preventDefault();
+        if (!e.repeat) requestClose();
       } else if (mod || e.altKey) {
         return;
       } else if (e.key === " ") {
         e.preventDefault();
         // Gehaltene Leertaste schaltete sonst mit jeder Wiederholung zwischen Abspielen und Anhalten hin und her.
-        if (!e.repeat && !askClose) model.togglePlay();
+        if (!e.repeat) model.togglePlay();
       } else if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
-        if (!askClose) model.deleteSelected();
+        model.deleteSelected();
       } else if (e.key === "Escape") {
-        if (askClose) setAskClose(false);
-        else model.select(null);
+        model.select(null);
       } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
         const step = e.shiftKey ? 1 : 1 / 30;
@@ -153,7 +196,7 @@ function Editor({ model, boot }: { model: VideoModel; boot: NonNullable<ReturnTy
           {settings.showAutoRedact && (
             <button
               className="kc-btn kc-btn--accent vid-auto"
-              disabled={busy}
+              disabled={busy !== null}
               title="Erkennt E-Mails, IBANs, Telefonnummern, Schlüssel usw. in Einzelbildern (alle 0,5 s) und legt Zensurfelder an."
               onClick={() => void model.autoRedact(settings.autoRedactKinds)}
             >
@@ -170,16 +213,16 @@ function Editor({ model, boot }: { model: VideoModel; boot: NonNullable<ReturnTy
           </div>
           <button
             className="kc-btn kc-btn--secondary"
-            disabled={busy}
+            disabled={busy !== null}
             onClick={() => void model.exportGif()}
             title={`Als GIF exportieren (${settings.gifFps} fps, max. ${settings.gifWidth} px breit)`}
           >
             <Images size={15} strokeWidth={2} /> GIF
           </button>
-          <button className="kc-btn kc-btn--secondary" disabled={busy} onClick={() => void model.copyFile()} title="Kopieren">
+          <button className="kc-btn kc-btn--secondary" onClick={() => void model.copyFile()} title="Kopieren">
             <Copy size={15} strokeWidth={2} /> Kopieren
           </button>
-          <button className="kc-btn kc-btn--primary" disabled={busy} onClick={() => void saveAndClose()} title="Strg+Enter">
+          <button className="kc-btn kc-btn--primary" onClick={() => save(true)} title="Fertig (Strg+Enter)">
             Fertig
           </button>
         </div>
@@ -188,12 +231,12 @@ function Editor({ model, boot }: { model: VideoModel; boot: NonNullable<ReturnTy
       <div className="vid-stage-wrap">
         <Player model={model} />
         <div className="vid-overlay-slot">
-          {busy ? (
-            <div className="kc-pill vid-pill busy">
+          {busy !== null ? (
+            <div className="kc-pill vid-pill busy" role="status">
               <div className="vid-progress">
                 <div style={{ width: `${Math.round(s.progress * 100)}%` }} />
               </div>
-              <span>{s.busy}</span>
+              <span>{busy}</span>
               <span className="kc-mono vid-percent">{Math.round(s.progress * 100)} %</span>
               <button className="kc-btn kc-btn--quiet kc-btn--sm vid-cancel" onClick={() => model.cancel()}>Abbrechen</button>
             </div>
@@ -233,7 +276,7 @@ function Editor({ model, boot }: { model: VideoModel; boot: NonNullable<ReturnTy
               {!sel.track ? (
                 <button
                   className="kc-btn kc-btn--secondary kc-btn--sm"
-                  disabled={busy}
+                  disabled={busy !== null}
                   onClick={() => void model.followSelected()}
                   title="Balken folgt dem Inhalt darunter, z. B. beim Scrollen — ab der aktuellen Position vor und zurück."
                 >
@@ -271,10 +314,10 @@ function Editor({ model, boot }: { model: VideoModel; boot: NonNullable<ReturnTy
             <h3 id="vid-modal-title">Änderungen am Video speichern?</h3>
             <p>Zensur und Kürzung werden erst beim Speichern ins Video geschrieben.</p>
             <div className="vid-modal-actions">
-              <button className="kc-btn kc-btn--quiet" onClick={closeWindow}>Verwerfen</button>
+              <button className="kc-btn kc-btn--quiet" onClick={discardAndClose}>Verwerfen</button>
               <div className="vid-spacer" />
               <button className="kc-btn kc-btn--secondary" onClick={() => setAskClose(false)}>Abbrechen</button>
-              <button className="kc-btn kc-btn--primary" onClick={() => { setAskClose(false); void saveAndClose(); }}>Speichern</button>
+              <button className="kc-btn kc-btn--primary" autoFocus onClick={() => { setAskClose(false); save(true); }}>Speichern</button>
             </div>
           </div>
         </div>

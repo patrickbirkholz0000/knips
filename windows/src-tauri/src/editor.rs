@@ -115,10 +115,29 @@ impl Editors {
         let size = (((image.width() as f64) * factor).round() as u32, ((image.height() as f64) * factor).round() as u32);
         let promise = output_promise(&settings, scale, format, move || Some(image));
         let (updated, written) = k.store.save_image(promise.clone(), &document, &item, size, scale * factor);
-        if action == "copy" {
-            let _ = knips_platform::clipboard::set_image(Arc::new(promise));
+        let tag = id.to_string();
+        let copied = if action == "copy" {
             count("copy_image");
-        }
+            knips_platform::clipboard::set_item_image(&tag, Arc::new(promise), false)
+        } else {
+            // Direkt nach der Aufnahme liegt das unzensierte Original in der Zwischenablage. Hat seitdem niemand etwas
+            // anderes kopiert, kommt dort jetzt die gespeicherte (zensierte) Fassung hinein.
+            match knips_platform::clipboard::replace_image(&tag, Arc::new(promise)) {
+                Ok(replaced) => {
+                    if replaced {
+                        log::info!("Zwischenablage: gespeicherte Fassung ersetzt die Aufnahme");
+                    }
+                    Ok(())
+                }
+                Err(err) => {
+                    k.alert(
+                        "Zwischenablage nicht aktualisiert",
+                        &format!("In der Zwischenablage liegt noch die Aufnahme vor der Bearbeitung, ohne deine Zensuren. Kopiere das Bild noch einmal, bevor du es einfügst.\n\n{err:#}"),
+                    );
+                    Ok(())
+                }
+            }
+        };
         // Erst wenn die Datei im Ablageordner wirklich ersetzt ist, gilt sie als gespeichert — sonst
         // zeigt sie noch den alten (womöglich unzensierten) Stand, und der Nutzer muss das wissen.
         if let Err(reason) = written.wait() {
@@ -135,6 +154,9 @@ impl Editors {
             ImageFormat::Png => "export_png",
             ImageFormat::Jpeg => "export_jpeg",
         });
+        if let Err(err) = copied {
+            return Err(anyhow!("Nicht kopiert: {err:#}"));
+        }
         Ok(updated)
     }
 

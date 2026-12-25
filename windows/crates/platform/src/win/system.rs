@@ -1,8 +1,20 @@
-//! Angaben für die Nutzungsstatistik: Windows-Version und Anzeigesprache.
+//! Angaben für die Nutzungsstatistik (Windows-Version, Anzeigesprache) und wer Knips gestartet hat.
 
-use windows::core::{w, PCWSTR};
+use std::path::{Path, PathBuf};
+
+use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+
+use super::util::{from_wide, wide, wide_path};
 
 const CURRENT_VERSION: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
 
@@ -21,7 +33,7 @@ fn string(name: PCWSTR) -> Option<String> {
     let mut len = (buf.len() * 2) as u32;
     // SAFETY: Puffer und Länge (in Bytes) passen zusammen.
     let err = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, CURRENT_VERSION, name, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)) };
-    (err.0 == 0).then(|| super::util::from_wide(&buf).trim().to_string())
+    (err.0 == 0).then(|| from_wide(&buf).trim().to_string())
 }
 
 /// Windows-Version wie „10.0.26100“ (Haupt.Neben.Build). Aus der Registry, weil `GetVersionEx`
@@ -43,8 +55,114 @@ pub fn ui_language() -> String {
     // SAFETY: Puffer gültig; die Funktion schreibt höchstens seine Länge.
     let n = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage() as u32, Some(&mut buf), 0) };
     if n > 0 {
-        super::util::from_wide(&buf)
+        from_wide(&buf)
     } else {
         String::new()
     }
+}
+
+// ---------------------------------------------------------------- Wer hat Knips gestartet?
+
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: gültiges, eigenes Handle.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// (Prozess, Elternprozess, Name der Programmdatei) aller laufenden Prozesse.
+fn processes() -> Vec<(u32, u32, String)> {
+    let mut out = vec![];
+    // SAFETY: Schnappschuss gehört uns; dwSize ist gesetzt, die Einträge werden nur gelesen.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let snapshot = Handle(snapshot);
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snapshot.0, &mut entry).is_ok();
+        while more {
+            out.push((entry.th32ProcessID, entry.th32ParentProcessID, from_wide(&entry.szExeFile)));
+            more = Process32NextW(snapshot.0, &mut entry).is_ok();
+        }
+    }
+    out
+}
+
+/// Startzeit und Programmdatei eines Prozesses.
+fn details(pid: u32) -> Option<(u64, PathBuf)> {
+    // SAFETY: Handle nur zum Abfragen, wird geschlossen; Puffer und Länge passen zusammen.
+    unsafe {
+        let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        GetProcessTimes(process.0, &mut created, &mut exited, &mut kernel, &mut user).ok()?;
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).ok()?;
+        let started = ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64;
+        Some((started, PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]))))
+    }
+}
+
+/// „Dateibeschreibung“ aus den Versionsangaben einer Programmdatei („Google Chrome“).
+fn file_description(path: &Path) -> Option<String> {
+    let path = wide_path(path);
+    // SAFETY: Puffer so groß, wie Windows verlangt; die Zeiger aus VerQueryValueW zeigen hinein.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(PCWSTR(path.as_ptr()), None, size, data.as_mut_ptr() as *mut _).ok()?;
+        let query = |key: &str| -> Option<(*const u16, u32)> {
+            let (mut value, mut len) = (std::ptr::null_mut(), 0u32);
+            let key = wide(key);
+            (VerQueryValueW(data.as_ptr() as *const _, PCWSTR(key.as_ptr()), &mut value, &mut len).as_bool() && !value.is_null() && len > 0)
+                .then_some((value as *const u16, len))
+        };
+        // Erst die angegebene Sprache, dann die üblichen (Englisch, neutral).
+        let (table, _) = query("\\VarFileInfo\\Translation")?;
+        let own = format!("{:04x}{:04x}", *table, *table.add(1));
+        [own.as_str(), "040904b0", "000004b0"].iter().find_map(|lang| {
+            let (text, len) = query(&format!("\\StringFileInfo\\{lang}\\FileDescription"))?;
+            Some(from_wide(std::slice::from_raw_parts(text, len as usize)))
+        })
+    }
+}
+
+/// Wer den Prozess `pid` gestartet hat, als Satzanfang (`knips_core::links::describe_sender`).
+fn starter_of(pid: u32, parent: u32) -> Option<String> {
+    let (started, _) = details(pid)?;
+    let (parent_started, exe) = details(parent)?;
+    // Läuft der Elternprozess nicht mehr, kann seine Nummer inzwischen jemand anderem gehören — der ist dann jünger.
+    if parent_started > started {
+        return None;
+    }
+    let name = exe.file_name()?.to_string_lossy().into_owned();
+    knips_core::links::describe_sender(&name, file_description(&exe).as_deref())
+}
+
+/// Programm, das den gerade laufenden zweiten Start von Knips ausgelöst hat (knips://-Link). Nur, solange dieser
+/// zweite Prozess noch läuft. Nur Information — wie sich ein Programm nennt, ist seine Sache.
+pub fn second_start_sender() -> Option<String> {
+    let me = std::process::id();
+    let own = std::env::current_exe().ok()?;
+    let name = own.file_name()?.to_string_lossy().into_owned();
+    // Der jüngste Prozess derselben Programmdatei ist der zweite Start.
+    let (_, pid, parent) = processes()
+        .into_iter()
+        .filter(|(pid, _, exe)| *pid != me && exe.eq_ignore_ascii_case(&name))
+        .filter_map(|(pid, parent, _)| details(pid).map(|(started, _)| (started, pid, parent)))
+        .max()?;
+    starter_of(pid, parent)
+}
+
+/// Programm, das diesen Knips-Prozess gestartet hat (erster Start mit einem knips://-Link).
+pub fn own_sender() -> Option<String> {
+    let me = std::process::id();
+    let (_, parent, _) = processes().into_iter().find(|(pid, _, _)| *pid == me)?;
+    starter_of(me, parent)
 }

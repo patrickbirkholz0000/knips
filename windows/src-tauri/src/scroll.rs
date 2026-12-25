@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use knips_core::geometry::IRect;
+use knips_core::links::CaptureSource;
 use knips_core::stitch::{Handoff, Returned, ScrollStitcher};
 use knips_platform::capture::RegionCapturer;
 use knips_platform::overlay::{FrameColor, FrameWindow};
@@ -30,9 +31,9 @@ pub struct ScrollState {
 
 #[derive(Default)]
 struct Inner {
-    /// Stitcher und Monitor der Sitzung. Der Aufnahme-Thread nimmt den Stitcher für jedes Bild heraus —
+    /// Stitcher, Monitor und Auslöser der Sitzung. Der Aufnahme-Thread nimmt den Stitcher für jedes Bild heraus —
     /// `Handoff` sorgt dafür, dass „Fertig“ in genau diesem Moment trotzdem speichert.
-    session: Handoff<ScrollStitcher, Monitor>,
+    session: Handoff<ScrollStitcher, (Monitor, CaptureSource)>,
     /// Stand für die Leiste — auch während der Stitcher unterwegs ist.
     sections: usize,
     height: u32,
@@ -64,12 +65,12 @@ impl Scroll {
     }
 
     /// `rect`: monitor-lokal, physische Pixel.
-    pub fn begin(&self, monitor: Monitor, rect: IRect) {
+    pub fn begin(&self, monitor: Monitor, rect: IRect, source: CaptureSource) {
         let stop = Arc::new(AtomicBool::new(false));
         let global = wm::global(&monitor, rect);
         let session = {
             let mut inner = self.inner.lock();
-            let Some(session) = inner.session.begin(monitor.clone()) else { return };
+            let Some(session) = inner.session.begin((monitor.clone(), source)) else { return };
             inner.sections = 0;
             inner.height = 0;
             inner.scale = monitor.scale;
@@ -112,9 +113,9 @@ impl Scroll {
                         }
                         // „Fertig“ kam, während dieses Bild angehängt wurde. Der Stitcher lag nicht dort, wo `finish`
                         // ihn sucht — bis 1.0.2 ging der ganze Scroll-Screenshot damit still verloren.
-                        Returned::Save(stitcher, monitor) => {
+                        Returned::Save(stitcher, target) => {
                             drop(inner);
-                            save(stitcher, monitor);
+                            save(stitcher, target);
                             return;
                         }
                         Returned::Dropped => return,
@@ -151,8 +152,8 @@ impl Scroll {
         }
         wm::set_capture_session(wm::Session::Scroll, false);
         self.publish();
-        if let Some((stitcher, monitor)) = done {
-            save(stitcher, monitor);
+        if let Some((stitcher, target)) = done {
+            save(stitcher, target);
         }
     }
 
@@ -174,12 +175,12 @@ impl Scroll {
 }
 
 /// Zusammensetzen und als Aufnahme ablegen (eigener Thread: ein langes Bild braucht einen Moment).
-fn save(stitcher: ScrollStitcher, monitor: Monitor) {
+fn save(stitcher: ScrollStitcher, (monitor, source): (Monitor, CaptureSource)) {
     crate::telemetry::count("capture_scroll");
     std::thread::spawn(move || {
         let image = stitcher.into_image();
         let k = knips();
         k.shutter();
-        k.coordinator.finish(image, monitor.scale, &monitor);
+        k.coordinator.finish(image, monitor.scale, &monitor, source);
     });
 }

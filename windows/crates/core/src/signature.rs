@@ -3,7 +3,9 @@
 use crate::imageops::resample_gray;
 use crate::RgbaImage;
 
-/// Winziges Graustufenbild (32×18). `matches`: mittlere Abweichung < 1,5 Helligkeitsstufen.
+/// Graustufenbild (512×288) zum Erkennen unveränderter Bilder vor der Texterkennung. Verglichen wird Punkt für
+/// Punkt, nicht im Mittel: Eine einzelne neu getippte Zeile verändert den Mittelwert kaum, soll aber sicher gelesen
+/// werden. Kompressionsrauschen bleibt unter 20 Helligkeitsstufen; im Zweifel wird einmal zu oft erkannt.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameSignature {
     pub pixels: Vec<u8>,
@@ -11,15 +13,16 @@ pub struct FrameSignature {
 
 impl FrameSignature {
     pub fn new(img: &RgbaImage) -> Self {
-        Self { pixels: resample_gray(img, 32, 18) }
+        Self { pixels: resample_gray(img, 512, 288) }
     }
     pub fn matches(&self, other: &FrameSignature) -> bool {
-        if self.pixels.len() != other.pixels.len() {
-            return false;
-        }
-        let diff: u64 = self.pixels.iter().zip(&other.pixels).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64).sum();
-        (diff as f64) / (self.pixels.len() as f64) < 1.5
+        same_within(&self.pixels, &other.pixels, 20)
     }
+}
+
+/// Kein Punkt weicht mehr als `limit` Helligkeitsstufen ab.
+fn same_within(a: &[u8], b: &[u8], limit: u8) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= limit)
 }
 
 /// 160×90 Graustufen: Kompressionsrauschen bleibt unter 24 Stufen, ein bewegter Mauszeiger oder
@@ -34,8 +37,7 @@ impl ExactSignature {
         Self { pixels: resample_gray(img, 160, 90) }
     }
     pub fn matches(&self, other: &ExactSignature) -> bool {
-        self.pixels.len() == other.pixels.len()
-            && self.pixels.iter().zip(&other.pixels).all(|(a, b)| (*a as i32 - *b as i32).abs() <= 24)
+        same_within(&self.pixels, &other.pixels, 24)
     }
 }
 
@@ -66,8 +68,26 @@ mod tests {
         assert!(ExactSignature::new(&a).matches(&ExactSignature::new(&b)));
     }
 
+    /// Eine einzelne neue Zeile in kleiner Schrift auf einer sonst stehenden 4K-Aufnahme (für die Texterkennung auf
+    /// 2048 px verkleinert): Der frühere Mittelwert über 32×18 Punkte übersah sie, die Auto-Zensur las sie nie.
     #[test]
-    fn small_cursor_is_a_change_for_exact_only() {
+    fn single_new_line_is_a_change() {
+        let a = RgbaImage::from_pixel(2048, 1152, Rgba([255, 255, 255, 255]));
+        let mut b = a.clone();
+        // Schrift mit 7 px Höhe: Striche 1 px breit, jeder dritte Punkt, auf 170 px Länge.
+        for y in 600..607 {
+            for x in (300..470).step_by(3) {
+                b.put_pixel(x, y, Rgba([40, 40, 40, 255]));
+            }
+        }
+        assert!(!FrameSignature::new(&a).matches(&FrameSignature::new(&b)));
+        let mean = |img: &RgbaImage| crate::imageops::resample_gray(img, 32, 18);
+        let diff: u32 = mean(&a).iter().zip(mean(&b)).map(|(x, y)| x.abs_diff(y) as u32).sum();
+        assert!((diff as f64) / (32.0 * 18.0) < 1.5, "Gegenprobe: der alte Mittelwert merkt nichts");
+    }
+
+    #[test]
+    fn small_cursor_is_a_change() {
         let a = base();
         let mut b = a.clone();
         // schwarzer Mauszeiger ~ 16×24 px auf weißer Fläche
@@ -77,8 +97,7 @@ mod tests {
             }
         }
         assert!(!ExactSignature::new(&a).matches(&ExactSignature::new(&b)));
-        // Das grobe 32×18-Bild verschluckt so etwas (gewollt: nur für OCR-Zwischenspeicher)
-        assert!(FrameSignature::new(&a).matches(&FrameSignature::new(&b)));
+        assert!(!FrameSignature::new(&a).matches(&FrameSignature::new(&b)));
     }
 
     #[test]
@@ -87,16 +106,16 @@ mod tests {
         let b = RgbaImage::from_pixel(1280, 720, Rgba([255, 255, 255, 255]));
         assert!(!FrameSignature::new(&a).matches(&FrameSignature::new(&b)));
         assert!(!ExactSignature::new(&a).matches(&ExactSignature::new(&b)));
-        assert_eq!(FrameSignature::new(&a).pixels.len(), 32 * 18);
+        assert_eq!(FrameSignature::new(&a).pixels.len(), 512 * 288);
         assert_eq!(ExactSignature::new(&a).pixels.len(), 160 * 90);
     }
 
     #[test]
     fn thresholds() {
         let g = |v: u8| RgbaImage::from_pixel(64, 36, Rgba([v, v, v, 255]));
-        // mittlere Abweichung 1 → gleich, 2 → verschieden
-        assert!(FrameSignature::new(&g(100)).matches(&FrameSignature::new(&g(101))));
-        assert!(!FrameSignature::new(&g(100)).matches(&FrameSignature::new(&g(102))));
+        // 20 Stufen noch gleich (Rauschen), 21 nicht
+        assert!(FrameSignature::new(&g(100)).matches(&FrameSignature::new(&g(120))));
+        assert!(!FrameSignature::new(&g(100)).matches(&FrameSignature::new(&g(121))));
         // 24 Stufen noch gleich, 25 nicht
         assert!(ExactSignature::new(&g(100)).matches(&ExactSignature::new(&g(124))));
         assert!(!ExactSignature::new(&g(100)).matches(&ExactSignature::new(&g(125))));

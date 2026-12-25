@@ -1,7 +1,9 @@
-//! Textzeilen in Lesereihenfolge und „Text kopieren“ ohne Zensiertes und ohne Weggeschnittenes
-//! (`TextLayout` in SensitiveDetector.swift; `visibleText` in `src/editor/text.ts` ist dieselbe Regel).
+//! Textzeilen in Lesereihenfolge, als Text für die Zwischenablage (`TextLayout` in SensitiveDetector.swift).
+//!
+//! „Text kopieren“ liest immer das fertige Bild (Zensur eingebrannt, zugeschnitten) — was dort nicht zu sehen
+//! ist, kann nicht mitkommen. Verdeckte Wörter aus dem Original herauszurechnen hätte dieselbe Lücke wie jede
+//! zweite Rechnung: Sie müsste genau gleich sein wie die Zensur im Bild.
 
-use crate::geometry::Rect;
 use crate::model::TextLine;
 
 /// Liegt `a` vor `b`? Gleiche Zeile (Mitten näher als die halbe kleinere Höhe) → links zuerst,
@@ -30,61 +32,24 @@ pub fn sort_reading_order(lines: &mut [TextLine]) {
     }
 }
 
-/// Text in Lesereihenfolge (Karte „Text kopieren“). Wie `visible_text` ohne Zuschnitt.
-pub fn plain_text(lines: &[TextLine], hidden: &[Rect]) -> String {
-    visible_text(lines, hidden, None)
-}
-
-/// Text, so wie er im gespeicherten Bild zu sehen ist (Editor „Text kopieren“), in Lesereihenfolge:
-/// - Wörter, die eine Zensurfläche auch nur teilweise überdeckt, werden zu „████“.
-/// - Wörter außerhalb des Zuschnitts `crop` fallen weg, angeschnittene werden zu „████“.
-/// - Zeilen nur aus Verdecktem fallen weg, ebenso Zeilen ohne Wortboxen, die eine Zensurfläche
-///   berühren oder nicht ganz im Zuschnitt liegen.
-///
-/// Zeilen auf gleicher Höhe werden mit zwei Leerzeichen verbunden. (Der Mac verdeckt erst ab 15 %
-/// Überdeckung; hier zählt jede Überschneidung — lieber ein Wort zu viel verdeckt als eines verraten.)
-pub fn visible_text(lines: &[TextLine], hidden: &[Rect], crop: Option<&Rect>) -> String {
-    const MASK: &str = "████";
-    let covered = |r: &Rect| hidden.iter().any(|h| h.intersection(r).area() > 0.0);
-    let outside = |r: &Rect| crop.is_some_and(|c| c.intersection(r).area() <= 0.0);
-    let cut = |r: &Rect| crop.is_some_and(|c| c.intersection(r).area() < r.area() - 1e-6);
+/// Text in Lesereihenfolge, eine Zeile je Textzeile. Zeilen auf gleicher Höhe werden mit zwei Leerzeichen
+/// verbunden.
+pub fn plain_text(lines: &[TextLine]) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut last_mid_y: Option<f64> = None;
-    let mut current = String::new();
     for line in lines {
-        let text = if line.words.is_empty() {
-            if covered(&line.rect) || cut(&line.rect) || outside(&line.rect) {
-                continue;
+        let text = if line.words.is_empty() { line.text.clone() } else { line.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") };
+        if text.is_empty() {
+            continue;
+        }
+        match (last_mid_y, out.last_mut()) {
+            (Some(y), Some(row)) if (line.rect.mid_y() - y).abs() < line.rect.height * 0.5 => {
+                row.push_str("  ");
+                row.push_str(&text);
             }
-            line.text.clone()
-        } else {
-            let words: Vec<&str> = line
-                .words
-                .iter()
-                .filter(|w| !outside(&w.rect))
-                .map(|w| if covered(&w.rect) || cut(&w.rect) { MASK } else { w.text.as_str() })
-                .collect();
-            if words.iter().all(|w| *w == MASK) {
-                continue;
-            }
-            words.join(" ")
-        };
-        match last_mid_y {
-            Some(y) if (line.rect.mid_y() - y).abs() < line.rect.height * 0.5 => {
-                current.push_str("  ");
-                current.push_str(&text);
-            }
-            _ => {
-                if !current.is_empty() {
-                    out.push(std::mem::take(&mut current));
-                }
-                current = text;
-            }
+            _ => out.push(text),
         }
         last_mid_y = Some(line.rect.mid_y());
-    }
-    if !current.is_empty() {
-        out.push(current);
     }
     out.join("\n")
 }
@@ -92,6 +57,7 @@ pub fn visible_text(lines: &[TextLine], hidden: &[Rect], crop: Option<&Rect>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::Rect;
     use crate::model::TextWord;
 
     fn line(x: f64, y: f64, words: &[&str]) -> TextLine {
@@ -132,59 +98,15 @@ mod tests {
     #[test]
     fn plain_text_joins_same_row_with_two_spaces() {
         let lines = vec![line(10.0, 10.0, &["Name:", "Erika"]), line(300.0, 11.0, &["Ort"]), line(10.0, 60.0, &["zweite", "Zeile"])];
-        assert_eq!(plain_text(&lines, &[]), "Name: Erika  Ort\nzweite Zeile");
-    }
-
-    #[test]
-    fn plain_text_masks_hidden_words_and_drops_hidden_lines() {
-        let lines = vec![line(10.0, 10.0, &["Passwort:", "hunter22"]), line(10.0, 60.0, &["geheim"]), line(10.0, 110.0, &["sichtbar", "bleibt"])];
-        // Balken über „hunter22“ (x ab 90) und über die ganze zweite Zeile
-        let hidden = vec![Rect::new(85.0, 5.0, 100.0, 26.0), Rect::new(0.0, 55.0, 200.0, 26.0)];
-        let t = plain_text(&lines, &hidden);
-        assert_eq!(t, "Passwort: ████\nsichtbar bleibt");
-        assert!(!t.contains("hunter22") && !t.contains("geheim"));
-    }
-
-    #[test]
-    fn any_overlap_hides_a_word() {
-        let l = vec![line(0.0, 0.0, &["abcdefghij"])]; // 80 x 16
-        // Schon 1 px Überschneidung verdeckt (früher erst ab 15 %); bloßes Berühren nicht.
-        assert_eq!(plain_text(&l, &[Rect::new(79.0, 15.0, 10.0, 10.0)]), "");
-        assert_eq!(plain_text(&l, &[Rect::new(80.0, 0.0, 10.0, 16.0)]), "abcdefghij");
-        let l = vec![line(0.0, 0.0, &["abcdefghij", "ok"])];
-        assert_eq!(plain_text(&l, &[Rect::new(0.0, 0.0, 2.0, 16.0)]), "████ ok");
-    }
-
-    #[test]
-    fn crop_drops_words_outside_and_masks_cut_words() {
-        let lines = vec![
-            line(10.0, 10.0, &["oben", "geheim"]),
-            line(10.0, 60.0, &["Name:", "Erika", "Mustermann"]),
-            line(10.0, 110.0, &["unten", "weg"]),
-        ];
-        // Zuschnitt: nur die mittlere Zeile bis in „Mustermann“ hinein (x 106…186).
-        let crop = Rect::new(0.0, 50.0, 150.0, 40.0);
-        let t = visible_text(&lines, &[], Some(&crop));
-        assert_eq!(t, "Name: Erika ████");
-        assert!(!t.contains("geheim") && !t.contains("Mustermann") && !t.contains("unten"));
-        // Zuschnitt + Zensur zusammen.
-        let t = visible_text(&lines, &[Rect::new(58.0, 62.0, 4.0, 4.0)], Some(&crop));
-        assert_eq!(t, "Name: ████ ████");
-        // Ganz außerhalb: nichts.
-        assert_eq!(visible_text(&lines, &[], Some(&Rect::new(500.0, 500.0, 10.0, 10.0))), "");
-        // Ohne Zuschnitt alles.
-        assert_eq!(visible_text(&lines, &[], None), "oben geheim\nName: Erika Mustermann\nunten weg");
+        assert_eq!(plain_text(&lines), "Name: Erika  Ort\nzweite Zeile");
+        assert_eq!(plain_text(&[]), "");
     }
 
     #[test]
     fn plain_text_line_without_words() {
-        let l = vec![TextLine { text: "ganze Zeile".into(), rect: Rect::new(0.0, 0.0, 100.0, 16.0), words: vec![] }];
-        assert_eq!(plain_text(&l, &[]), "ganze Zeile");
-        assert_eq!(plain_text(&l, &[Rect::new(0.0, 0.0, 100.0, 16.0)]), "");
-        // Jede Berührung mit einer Zensur oder dem Rand des Zuschnitts nimmt die Zeile heraus.
-        assert_eq!(plain_text(&l, &[Rect::new(99.0, 15.0, 5.0, 5.0)]), "");
-        assert_eq!(visible_text(&l, &[], Some(&Rect::new(0.0, 0.0, 90.0, 40.0))), "");
-        assert_eq!(visible_text(&l, &[], Some(&Rect::new(-5.0, -5.0, 200.0, 40.0))), "ganze Zeile");
-        assert_eq!(plain_text(&[], &[]), "");
+        let whole = |text: &str, y: f64| TextLine { text: text.into(), rect: Rect::new(0.0, y, 100.0, 16.0), words: vec![] };
+        assert_eq!(plain_text(&[whole("ganze Zeile", 0.0)]), "ganze Zeile");
+        // Leere Zeilen (nur Flächen erkannt) hinterlassen keinen Umbruch.
+        assert_eq!(plain_text(&[whole("oben", 0.0), whole("", 40.0), whole("unten", 80.0)]), "oben\nunten");
     }
 }

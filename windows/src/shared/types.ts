@@ -187,8 +187,6 @@ export interface Settings {
   disabledHotkeys: HotkeyAction[];
   hotkeys: Partial<Record<HotkeyAction, KeyCombo>>;
   launchAtLogin: boolean;
-  /** knips://fullscreen, knips://last und knips://record (Start) ohne Rückfrage ausführen (Standard: aus). */
-  linkCaptureWithoutConfirm: boolean;
   /** Alle Knips-Fenster aus Bildschirmübertragungen und fremden Aufnahmen heraushalten (Standard: aus). */
   hideFromScreenSharing: boolean;
   /** Hell/Dunkel aller Fenster (docs/design.md); Menü, Pillen und Leisten bleiben immer dunkel. */
@@ -202,6 +200,14 @@ export interface Settings {
   /** Letzte erfolgreiche Suche nach Updates (Unix-Sekunden); ändert nur Rust. */
   updateLastCheck: number | null;
   settingsVersion: number;
+}
+
+/** Inhalt der Rückfrage vor Aufnahmen und Texten per knips://-Link (src-tauri/src/links.rs). */
+export interface LinkInfo {
+  /** Programm, das den Link geöffnet hat, soweit bekannt. Nur Information, der Name ist fälschbar. */
+  sender: string | null;
+  /** Erkannter Text („Text kopieren?“). */
+  text: string | null;
 }
 
 export type UpdatePhase = "idle" | "checking" | "downloading" | "ready" | "installing";

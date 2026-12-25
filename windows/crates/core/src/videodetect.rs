@@ -43,11 +43,12 @@ fn iou(a: &Rect, b: &Rect) -> f64 {
 /// `frame_at(t)` liefert das Bild zum Zeitpunkt t (oder `None`), `ocr` die Zeilen eines Bildes.
 /// Unveränderte Bilder (`FrameSignature`) übernehmen die Funde des vorigen. Spuren mit gleichem
 /// Text und IoU > 0,3 werden verbunden; Ergebnis: Rechteck um 25 % der Höhe erweitert, Zeitbereich
-/// um `step` erweitert (auf start/end begrenzt), `auto = true`. Abbruch → `Err`.
+/// um `step` erweitert (auf start/end begrenzt), `auto = true`. Abbruch → `Err`. Scheitert die Texterkennung
+/// (kein Sprachpaket) oder lässt sich kein einziges Bild lesen, ebenso: Eine leere Liste hieße „nichts gefunden“.
 pub fn detect(
     params: &DetectParams,
     frame_at: &mut dyn FnMut(f64) -> Option<RgbaImage>,
-    ocr: &mut dyn FnMut(&RgbaImage) -> Vec<TextLine>,
+    ocr: &mut dyn FnMut(&RgbaImage) -> Result<Vec<TextLine>>,
     progress: &mut dyn FnMut(f64),
 ) -> Result<Vec<VideoRedaction>> {
     let (start, end, step) = (params.start, params.end, params.step);
@@ -60,19 +61,21 @@ pub fn detect(
     let mut done: Vec<Track> = Vec::new();
     let mut last_signature: Option<FrameSignature> = None;
     let mut last_findings: Option<Vec<Finding>> = None;
+    let mut readable = 0;
     for i in 0..samples {
         if params.cancel.load(Ordering::Relaxed) {
             bail!("abgebrochen");
         }
         let t = end.min(start + i as f64 * step);
         let Some(frame) = frame_at(t) else { continue };
+        readable += 1;
         // Bildschirmaufnahmen stehen oft still: unverändertes Bild → Funde vom letzten Mal übernehmen.
         let signature = FrameSignature::new(&frame);
         let findings: Vec<Finding> = match (&last_signature, &last_findings) {
             (Some(last), Some(cached)) if signature.matches(last) => cached.clone(),
             _ => {
                 let f = if frame.width() as f64 == params.video_width.trunc() { 1.0 } else { params.video_width / frame.width() as f64 };
-                let lines = ocr(&frame);
+                let lines = ocr(&frame)?;
                 sensitive::detect(&lines, params.kinds)
                     .into_iter()
                     .map(|fd| Finding { rect: fd.rect.scaled(f), kind: fd.kind, text: fd.text })
@@ -103,6 +106,9 @@ pub fn detect(
         }
         open = still;
         progress((i + 1) as f64 / samples as f64);
+    }
+    if readable == 0 {
+        bail!("Das Video lässt sich nicht lesen");
     }
     done.append(&mut open);
     // Zwischen zwei Stichproben kann der Text schon/noch sichtbar sein — Zeitbereich großzügig erweitern.
@@ -152,7 +158,7 @@ mod tests {
         let mut ocr_calls = 0;
         let mut ocr = |img: &RgbaImage| {
             ocr_calls += 1;
-            if img.get_pixel(0, 0)[0] == 200 { vec![mail_line(10.0, 20.0)] } else { vec![] }
+            Ok(if img.get_pixel(0, 0)[0] == 200 { vec![mail_line(10.0, 20.0)] } else { vec![] })
         };
         let mut last_p = 0.0;
         let res = detect(&params(&kinds, &cancel), &mut frame_at, &mut ocr, &mut |p| last_p = p).unwrap();
@@ -174,7 +180,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let visible = |t: f64| t <= 1.0 || (6.0..=10.0).contains(&t);
         let mut frame_at = |t: f64| Some(frame(if visible(t) { 200 } else { 50 }));
-        let mut ocr = |img: &RgbaImage| if img.get_pixel(0, 0)[0] == 200 { vec![mail_line(10.0, 20.0)] } else { vec![] };
+        let mut ocr = |img: &RgbaImage| Ok(if img.get_pixel(0, 0)[0] == 200 { vec![mail_line(10.0, 20.0)] } else { vec![] });
         let res = detect(&params(&kinds, &cancel), &mut frame_at, &mut ocr, &mut |_| {}).unwrap();
         assert_eq!(res.len(), 2);
         let mut ranges: Vec<_> = res.iter().map(|r| (r.start, r.end)).collect();
@@ -194,7 +200,7 @@ mod tests {
         let mut k = 0;
         let mut ocr = |_: &RgbaImage| {
             k += 1;
-            vec![mail_line(10.0, if k <= 2 { 20.0 } else { 70.0 })]
+            Ok(vec![mail_line(10.0, if k <= 2 { 20.0 } else { 70.0 })])
         };
         let mut p = params(&kinds, &cancel);
         p.end = 3.0;
@@ -204,16 +210,42 @@ mod tests {
     }
 
     #[test]
-    fn cancel_and_missing_frames() {
+    fn cancel_missing_frames_and_failing_recognition_are_errors() {
         let kinds = all();
         let cancel = AtomicBool::new(true);
         let mut frame_at = |_t: f64| Some(frame(1));
-        let mut ocr = |_: &RgbaImage| vec![];
+        let mut ocr = |_: &RgbaImage| Ok(vec![]);
         assert!(detect(&params(&kinds, &cancel), &mut frame_at, &mut ocr, &mut |_| {}).is_err());
         let cancel = AtomicBool::new(false);
-        let mut none = |_t: f64| None;
-        let res = detect(&params(&kinds, &cancel), &mut none, &mut ocr, &mut |_| {}).unwrap();
-        assert!(res.is_empty());
+        // Kein Bild lesbar: nicht „nichts gefunden“.
+        assert!(detect(&params(&kinds, &cancel), &mut |_| None, &mut ocr, &mut |_| {}).is_err());
+        // Einzelne fehlende Bilder sind in Ordnung.
+        let mut some = |t: f64| (t < 5.0).then(|| frame(1));
+        assert!(detect(&params(&kinds, &cancel), &mut some, &mut ocr, &mut |_| {}).unwrap().is_empty());
+        // Texterkennung gescheitert: Fehler mit Grund.
+        let mut broken = |_: &RgbaImage| Err(anyhow::anyhow!("kein Sprachpaket"));
+        let err = detect(&params(&kinds, &cancel), &mut frame_at, &mut broken, &mut |_| {}).unwrap_err();
+        assert_eq!(err.to_string(), "kein Sprachpaket");
+    }
+
+    /// Stehendes Bild, in dem mitten drin eine einzige Zeile mit einer Adresse erscheint.
+    #[test]
+    fn address_appearing_as_the_only_change_is_found() {
+        let kinds = all();
+        let cancel = AtomicBool::new(false);
+        let still = RgbaImage::from_pixel(1280, 720, Rgba([255, 255, 255, 255]));
+        let mut typed = still.clone();
+        for y in 400..409 {
+            for x in (200..380).step_by(2) {
+                typed.put_pixel(x, y, Rgba([30, 30, 30, 255]));
+            }
+        }
+        let mut frame_at = |t: f64| Some(if t >= 4.0 { typed.clone() } else { still.clone() });
+        let mut ocr = |img: &RgbaImage| Ok(if img.get_pixel(200, 404)[0] < 128 { vec![mail_line(200.0, 400.0)] } else { vec![] });
+        let mut p = params(&kinds, &cancel);
+        (p.video_width, p.video_height) = (1280.0, 720.0);
+        let res = detect(&p, &mut frame_at, &mut ocr, &mut |_| {}).unwrap();
+        assert_eq!(res.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>(), vec![(3.0, 10.0)]);
     }
 
     #[test]
@@ -224,7 +256,7 @@ mod tests {
         p.video_width = 160.0;
         p.end = 0.0;
         let mut frame_at = |_t: f64| Some(frame(9));
-        let mut ocr = |_: &RgbaImage| vec![mail_line(10.0, 20.0)];
+        let mut ocr = |_: &RgbaImage| Ok(vec![mail_line(10.0, 20.0)]);
         let res = detect(&p, &mut frame_at, &mut ocr, &mut |_| {}).unwrap();
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].rect, Rect::new(60.0 - 5.0, 20.0 - 5.0, 120.0 + 10.0, 20.0 + 10.0));

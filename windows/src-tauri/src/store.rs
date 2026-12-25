@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use knips_core::imageops;
 use knips_core::model::{CaptureItem, CaptureKind, Id, ImageDocument, ImageFormat, VideoDocument};
 use knips_core::RgbaImage;
@@ -387,16 +387,22 @@ impl Store {
 
     /// Video speichern: exportierte Fassung (oder wieder das Original) in den Ablageordner.
     pub fn save_video(&self, exported: Option<&Path>, document: &VideoDocument, item: &CaptureItem) -> Result<CaptureItem> {
-        write_atomic(&self.document_path(item.id), &serde_json::to_vec(document)?).map_err(|e| anyhow!(e))?;
         let file = PathBuf::from(&item.file_path);
-        if file.exists() {
-            std::fs::remove_file(&file)?;
-        }
-        match exported {
-            Some(src) => move_file(src, &file)?,
+        // Erst daneben, dann in einem Schritt ersetzen: Geht etwas schief (Platte voll, Video in einem anderen
+        // Programm offen), bleibt die bisherige Datei, wie sie war.
+        let part = file.with_extension("mp4.tmp");
+        let placed = match exported {
+            Some(src) => move_file(src, &part),
             // Keine Änderungen: Ablage wieder auf das Original zeigen lassen.
-            None => link_or_copy(&self.original_path(item), &file)?,
+            None => link_or_copy(&self.original_path(item), &part),
+        };
+        if let Err(err) = placed.and_then(|_| Ok(std::fs::rename(&part, &file)?)) {
+            let _ = std::fs::remove_file(&part);
+            bail!("„{}“ konnte nicht ersetzt werden: {err}", display_name(&file));
         }
+        // Erst jetzt gilt der Stand als gespeichert. Stünde er schon vorher da, hielte der Editor das Video nach
+        // einem Fehler beim nächsten Öffnen für zensiert.
+        write_atomic(&self.document_path(item.id), &serde_json::to_vec(document)?).map_err(|e| anyhow!(e))?;
         let duration = knips_platform::media::probe(&file).ok().map(|i| i.duration);
         if let Ok(thumb) = knips_platform::media::thumbnail(&file, 640) {
             write_thumbnail(&thumb, &self.thumbnail_path(item.id));

@@ -49,7 +49,19 @@ const WM_FLUSH: u32 = WM_APP + 2;
 
 static DISABLED: AtomicBool = AtomicBool::new(false);
 /// Das aktuell angekündigte Bild (nur der Clipboard-Thread schreibt; Besitz endet mit WM_DESTROYCLIPBOARD).
-static CURRENT: Mutex<Option<Arc<dyn ImageProvider>>> = Mutex::new(None);
+static CURRENT: Mutex<Option<Current>> = Mutex::new(None);
+
+struct Current {
+    provider: Arc<dyn ImageProvider>,
+    /// Aufnahme, zu der das Bild gehört (`replace_image`).
+    item: Option<String>,
+    /// Vom Verlauf und der Cloud ausgeschlossen.
+    private: bool,
+}
+
+fn current_provider() -> Option<Arc<dyn ImageProvider>> {
+    CURRENT.lock().as_ref().map(|c| c.provider.clone())
+}
 /// Bit 0 = PNG, 1 = DIBV5, 2 = JFIF: schon geliefert.
 static RENDERED: AtomicU8 = AtomicU8::new(0);
 
@@ -317,15 +329,18 @@ fn is_image_file(p: &Path) -> bool {
 // ---------------------------------------------------------------- Clipboard-Thread
 
 enum Req {
-    /// Bild; `true` = privat (nicht in den Zwischenablageverlauf, nicht in die Cloud).
-    Image(Arc<dyn ImageProvider>, bool),
+    /// Bild; `private`: nicht in den Zwischenablageverlauf, nicht in die Cloud.
+    Image { provider: Arc<dyn ImageProvider>, item: Option<String>, private: bool },
+    /// Bild der Aufnahme durch eine neuere Fassung ersetzen — nur, wenn es noch darin liegt.
+    Replace { provider: Arc<dyn ImageProvider>, item: String },
     Text(String),
     Files(Vec<PathBuf>),
 }
 
 struct Call {
     req: Req,
-    result: Result<()>,
+    /// `false`: nichts getan (`Replace`, inzwischen liegt etwas anderes darin).
+    result: Result<bool>,
 }
 
 fn render_png(p: &dyn ImageProvider) -> Option<Vec<u8>> {
@@ -339,7 +354,7 @@ fn render_png(p: &dyn ImageProvider) -> Option<Vec<u8>> {
 
 /// Ein verzögertes Format liefern. Die Zwischenablage ist dabei vom Anfragenden geöffnet.
 fn render(format: u32) {
-    let Some(p) = CURRENT.lock().clone() else { return };
+    let Some(p) = current_provider() else { return };
     let f = formats();
     let (bit, bytes) = if format == f.png {
         (1u8, render_png(&*p))
@@ -365,7 +380,7 @@ fn render_all(hwnd: HWND) {
     let Ok(_open) = open(Some(hwnd)) else { return };
     let f = formats();
     let done = RENDERED.load(Ordering::SeqCst);
-    let jpeg = CURRENT.lock().as_ref().is_some_and(|p| p.format() == ImageFormat::Jpeg);
+    let jpeg = current_provider().is_some_and(|p| p.format() == ImageFormat::Jpeg);
     if done & 1 == 0 {
         render(f.png);
     }
@@ -377,33 +392,50 @@ fn render_all(hwnd: HWND) {
     }
 }
 
-fn handle(hwnd: HWND, req: &Req) -> Result<()> {
+/// Bild ankündigen. Die Zwischenablage ist geöffnet und geleert.
+fn announce(provider: &Arc<dyn ImageProvider>, item: Option<String>, private: bool) -> Result<()> {
+    let f = formats();
+    RENDERED.store(0, Ordering::SeqCst);
+    *CURRENT.lock() = Some(Current { provider: provider.clone(), item, private });
+    // NULL = „später liefern“. Der Rückgabewert ist dafür NULL und kein Fehler.
+    // SAFETY: Ansage ohne Speicher.
+    unsafe {
+        let _ = SetClipboardData(f.png, None);
+        let _ = SetClipboardData(CF_DIBV5, None);
+        if provider.format() == ImageFormat::Jpeg {
+            let _ = SetClipboardData(f.jfif, None);
+        }
+    }
+    if private {
+        // Windows-Zwischenablageverlauf (Win+V), Cloud-Synchronisierung und Verlaufsprogramme
+        // lassen den Inhalt dann aus — und fordern das Bild auch nicht vorab an.
+        put(f.exclude_monitor, &[0])?;
+        put(f.can_include_history, &0u32.to_le_bytes())?;
+        put(f.can_upload_cloud, &0u32.to_le_bytes())?;
+    }
+    Ok(())
+}
+
+fn handle(hwnd: HWND, req: &Req) -> Result<bool> {
     let f = formats();
     let _open = open(Some(hwnd))?;
+    // Ersetzen: Solange die Zwischenablage für uns geöffnet ist, kann niemand sie ändern — erst jetzt prüfen,
+    // ob das Bild der Aufnahme noch darin liegt.
+    let mut keep_private = false;
+    if let Req::Replace { item, .. } = req {
+        // SAFETY: nur Abfrage.
+        let ours = unsafe { GetClipboardOwner() }.ok() == Some(hwnd);
+        match CURRENT.lock().as_ref().filter(|c| ours && c.item.as_deref() == Some(item.as_str())) {
+            Some(c) => keep_private = c.private,
+            None => return Ok(false),
+        }
+    }
     // Löst für den alten Inhalt WM_DESTROYCLIPBOARD aus — daher erst leeren, dann merken.
     // SAFETY: Zwischenablage ist geöffnet, wir sind Besitzer-Fenster.
     unsafe { EmptyClipboard() }?;
     match req {
-        Req::Image(p, private) => {
-            RENDERED.store(0, Ordering::SeqCst);
-            *CURRENT.lock() = Some(p.clone());
-            // NULL = „später liefern“. Der Rückgabewert ist dafür NULL und kein Fehler.
-            // SAFETY: Ansage ohne Speicher.
-            unsafe {
-                let _ = SetClipboardData(f.png, None);
-                let _ = SetClipboardData(CF_DIBV5, None);
-                if p.format() == ImageFormat::Jpeg {
-                    let _ = SetClipboardData(f.jfif, None);
-                }
-            }
-            if *private {
-                // Windows-Zwischenablageverlauf (Win+V), Cloud-Synchronisierung und Verlaufsprogramme
-                // lassen den Inhalt dann aus — und fordern das Bild auch nicht vorab an.
-                put(f.exclude_monitor, &[0])?;
-                put(f.can_include_history, &0u32.to_le_bytes())?;
-                put(f.can_upload_cloud, &0u32.to_le_bytes())?;
-            }
-        }
+        Req::Image { provider, item, private } => announce(provider, item.clone(), *private)?,
+        Req::Replace { provider, item } => announce(provider, Some(item.clone()), keep_private)?,
         Req::Text(t) => {
             let bytes: Vec<u8> = t.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
             put(CF_UNICODETEXT, &bytes)?;
@@ -425,7 +457,7 @@ fn handle(hwnd: HWND, req: &Req) -> Result<()> {
             put(f.drop_effect, &1u32.to_le_bytes())?; // DROPEFFECT_COPY
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -467,22 +499,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 }
 
 static OWNER: OnceLock<std::result::Result<isize, String>> = OnceLock::new();
-
-extern "C" {
-    fn atexit(cb: extern "C" fn()) -> i32;
-}
-
-/// Beim normalen Programmende angekündigte Formate noch ausliefern, damit „Kopieren, dann beenden“ geht.
-extern "C" fn flush_at_exit() {
-    if let Some(Ok(h)) = OWNER.get() {
-        if CURRENT.try_lock().is_some_and(|c| c.is_some()) {
-            // SAFETY: Fenster gehört dem Clipboard-Thread; mit Zeitlimit, damit das Beenden nie hängt.
-            unsafe {
-                let _ = SendMessageTimeoutW(HWND(*h as *mut c_void), WM_FLUSH, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 3000, None);
-            }
-        }
-    }
-}
 
 fn run_thread(tx: std::sync::mpsc::Sender<std::result::Result<isize, String>>) {
     // SAFETY: Fensterklasse und -fenster gehören diesem Thread, der die Nachrichten auch verarbeitet.
@@ -532,14 +548,7 @@ fn owner() -> Result<HWND> {
         if let Err(e) = std::thread::Builder::new().name("clipboard".into()).spawn(move || run_thread(tx)) {
             return Err(e.to_string());
         }
-        let r = rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string()).and_then(|r| r);
-        if r.is_ok() {
-            // SAFETY: Funktion mit passender Signatur, läuft einmal beim Prozessende.
-            unsafe {
-                atexit(flush_at_exit);
-            }
-        }
-        r
+        rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string()).and_then(|r| r)
     });
     match r {
         Ok(h) => Ok(HWND(*h as *mut c_void)),
@@ -547,9 +556,9 @@ fn owner() -> Result<HWND> {
     }
 }
 
-fn call(req: Req) -> Result<()> {
+fn call(req: Req) -> Result<bool> {
     if DISABLED.load(Ordering::SeqCst) {
-        return Ok(());
+        return Ok(true);
     }
     let hwnd = owner()?;
     let mut c = Call { req, result: Err(anyhow!("nicht verarbeitet")) };
@@ -562,18 +571,42 @@ fn call(req: Req) -> Result<()> {
 
 // ---------------------------------------------------------------- Öffentliche Schnittstelle
 
-/// Sofort zurück; PNG, DIBV5 (und JFIF bei JPEG) werden erst bei Anfrage erzeugt
-/// (verzögertes Rendern, `WM_RENDERFORMAT`). Bleibt auch nach Programmende gültig
-/// (`WM_RENDERALLFORMATS`).
+/// Sofort zurück; PNG, DIBV5 (und JFIF bei JPEG) werden erst bei Anfrage erzeugt (verzögertes Rendern,
+/// `WM_RENDERFORMAT`). Damit das Bild das Programmende überlebt, vorher `flush` aufrufen.
 pub fn set_image(provider: Arc<dyn ImageProvider>) -> Result<()> {
-    call(Req::Image(provider, false))
+    call(Req::Image { provider, item: None, private: false }).map(|_| ())
 }
 
-/// Wie `set_image`, aber privat: nicht im Zwischenablageverlauf (Win+V), nicht in der Cloud-
-/// Zwischenablage, von Verlaufsprogrammen übergangen. Für das automatische Kopieren direkt nach der
-/// Aufnahme — das Bild ist dann noch unzensiert.
-pub fn set_image_private(provider: Arc<dyn ImageProvider>) -> Result<()> {
-    call(Req::Image(provider, true))
+/// Bild einer Aufnahme (`item` = ihre Kennung): Solange es darin liegt, ersetzt `replace_image` es durch eine
+/// neuere Fassung. `private`: nicht im Zwischenablageverlauf (Win+V), nicht in der Cloud-Zwischenablage, von
+/// Verlaufsprogrammen übergangen — für das automatische Kopieren direkt nach der Aufnahme, das Bild ist dann
+/// noch unzensiert.
+pub fn set_item_image(item: &str, provider: Arc<dyn ImageProvider>, private: bool) -> Result<()> {
+    call(Req::Image { provider, item: Some(item.to_string()), private }).map(|_| ())
+}
+
+/// Liegt noch das Bild der Aufnahme `item` in der Zwischenablage, das Knips hineingelegt hat? Dann durch die
+/// neue Fassung ersetzen (der Ausschluss vom Verlauf bleibt, wie er war). `false`: Inzwischen liegt etwas
+/// anderes darin — das bleibt unberührt.
+pub fn replace_image(item: &str, provider: Arc<dyn ImageProvider>) -> Result<bool> {
+    // Ohne eigenes Bild gibt es nichts zu ersetzen: Zwischenablage gar nicht erst öffnen.
+    if !CURRENT.lock().as_ref().is_some_and(|c| c.item.as_deref() == Some(item)) {
+        return Ok(false);
+    }
+    call(Req::Replace { provider, item: item.to_string() })
+}
+
+/// Angekündigte Bilder jetzt ausliefern, damit „Kopieren, dann beenden“ geht: Nach dem Programmende gibt es
+/// niemanden mehr, der sie liefern könnte. Höchstens 3 s, damit das Beenden nie hängt.
+pub fn flush() {
+    let Some(Ok(h)) = OWNER.get() else { return };
+    if current_provider().is_none() {
+        return;
+    }
+    // SAFETY: Fenster gehört dem Clipboard-Thread; mit Zeitlimit.
+    unsafe {
+        let _ = SendMessageTimeoutW(HWND(*h as *mut c_void), WM_FLUSH, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 3000, None);
+    }
 }
 
 /// Ist der aktuelle Inhalt vom Verlauf und der Cloud ausgeschlossen? (Selbsttest `clipboard`)
@@ -588,12 +621,12 @@ pub fn is_private() -> bool {
 }
 
 pub fn set_text(text: &str) -> Result<()> {
-    call(Req::Text(text.to_string()))
+    call(Req::Text(text.to_string())).map(|_| ())
 }
 
 /// Dateien zum Einfügen (CF_HDROP, „Kopieren“).
 pub fn set_files(paths: &[PathBuf]) -> Result<()> {
-    call(Req::Files(paths.to_vec()))
+    call(Req::Files(paths.to_vec())).map(|_| ())
 }
 
 /// Bild aus der Zwischenablage: PNG, sonst DIB(V5), sonst erste Bilddatei aus CF_HDROP.

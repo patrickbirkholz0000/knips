@@ -11,8 +11,15 @@ enum Log {
 }
 
 extension UserDefaults {
-    /// Domäne der Selbsttests und der Test-Sandbox.
-    static let sandboxSuite = "de.birkgroup.knips.sandbox"
+    /// Domäne der Selbsttests und der Test-Sandbox. `KNIPS_TEST_DOMAIN=<name>` hängt einen Namen an: So laufen mehrere
+    /// Selbsttests gleichzeitig, ohne einander die Einstellungen zu leeren (`scripts/selftest.sh`).
+    static let sandboxSuite: String = {
+        let base = "de.birkgroup.knips.sandbox"
+        #if KNIPS_DEV
+        if let name = ProcessInfo.processInfo.environment["KNIPS_TEST_DOMAIN"], !name.isEmpty { return "\(base).\(name)" }
+        #endif
+        return base
+    }()
 
     /// Einstellungen und Merker von Knips. Selbsttests und die Test-Sandbox (`KNIPS_TEST_DIR`) schreiben in eine
     /// eigene Domäne — die echten Einstellungen (`de.birkgroup.knips`) bleiben dabei unberührt.
@@ -287,7 +294,15 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
         }
     }
 
+    #if KNIPS_DEV
+    /// Nur Selbsttest: anderer Ablageordner in der Sandbox.
+    var debugSaveFolder: URL?
+    #endif
+
     var saveFolder: URL {
+        #if KNIPS_DEV
+        if let debugSaveFolder { return debugSaveFolder }
+        #endif
         if let root = Paths.testRoot { return root.appendingPathComponent("ablage", isDirectory: true) }
         return URL(fileURLWithPath: saveFolderPath, isDirectory: true)
     }

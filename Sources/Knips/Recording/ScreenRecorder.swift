@@ -108,6 +108,9 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         try? FileManager.default.removeItem(at: url)
         if mixes { try? FileManager.default.removeItem(at: fileURL) }
         let writer = try AVAssetWriter(outputURL: fileURL, fileType: .mp4)
+        // Alle paar Sekunden ein lesbarer Zwischenstand: Stürzt der Mac ab, bleibt das Video bis dahin erhalten
+        // (`CaptureStore.interruptedRecordings`). Nach dem Stopp ist es eine gewöhnliche MP4-Datei.
+        writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)
         // HEVC braucht für gleiche Qualität gut die Hälfte der Bitrate.
         let bitsPerPixel = o.hevc ? 0.05 : 0.09
         let bitrate = max(1_500_000, min(40_000_000, Int(Double(w * h * o.fps) * bitsPerPixel)))

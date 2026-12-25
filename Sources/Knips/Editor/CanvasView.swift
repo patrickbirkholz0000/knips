@@ -524,8 +524,8 @@ final class CanvasView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
             if let a = model.annotations.first(where: { $0.id == id }) {
                 let viewLength = hypot(a.end.x - a.start.x, a.end.y - a.start.y) * scaleFactor
                 let tooSmall = a.isLineLike ? viewLength < 6 : (a.rect.width * scaleFactor < 4 || a.rect.height * scaleFactor < 4)
-                if tooSmall, a.kind == .redact, let start = rawRedaction?.start,
-                   let target = model.textTarget(at: start, word: event.modifierFlags.contains(.option)) {
+                let word = event.modifierFlags.contains(.option)
+                if tooSmall, a.kind == .redact, let start = rawRedaction?.start, let target = model.textTarget(at: start, word: word) {
                     // Klick auf Text: Balken über Zeile bzw. Wort.
                     model.update(id) { $0.start = target.origin; $0.end = CGPoint(x: target.maxX, y: target.maxY) }
                     model.selectedID = id
@@ -533,9 +533,17 @@ final class CanvasView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
                 } else if tooSmall {
                     model.remove(id)
                     model.dropCheckpoint()
+                    // Text noch nicht erkannt (großes Bild, langsamer Rechner): Der Klick zählt trotzdem.
+                    if a.kind == .redact, let start = rawRedaction?.start, !model.textReady {
+                        model.censorTextWhenRecognized(at: start, word: word)
+                    }
                 } else {
                     model.selectedID = id
-                    if a.kind == .redact { Telemetry.count(.censorManual) }
+                    if a.kind == .redact {
+                        Telemetry.count(.censorManual)
+                        // ⌥ beim Ziehen: exakt wie gezogen, auch später.
+                        if !word { model.snapWhenRecognized(id) }
+                    }
                 }
             }
         case .move(_, _, let moved):
@@ -750,7 +758,8 @@ final class CanvasView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         return false
     }
 
-    func commitPendingEdits() { if editingID != nil { endTextEditing() } }
+    var isEditingText: Bool { editingID != nil }
+    func commitPendingEdits() { if isEditingText { endTextEditing() } }
 }
 
 private final class GrowingTextField: NSTextField {

@@ -35,6 +35,9 @@ import SwiftUI
         }
         // SwiftUI und das Einstellungsfenster vorwärmen — das erste Öffnen kostet sonst ~0,4 s.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { SettingsWindowController.prewarm() }
+        if Paths.testRoot == nil {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 6) { TextRecognizer.prepareOnce() }
+        }
         #if KNIPS_DEV
         // Test-Sandbox: Befehle per Distributed Notification (URL-Aufrufe landen sonst bei der installierten App).
         // Eigener Kanal, daher ohne Link-Rückfrage; „link:<befehl>“ verhält sich wie ein knips://-Link von außen.
@@ -87,10 +90,12 @@ import SwiftUI
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    /// Beenden während einer Aufnahme oder eines Schreibvorgangs: erst sauber abschließen, höchstens 10 s.
+    /// Beenden während einer Aufnahme oder eines Schreibvorgangs: erst sauber abschließen, höchstens 10 s. Offene
+    /// Bild-Editoren werden gespeichert wie beim Schließen, für Videos mit ungespeicherter Zensur fragt Knips.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard QuitGuard.needsTime else { return .terminateNow }
-        QuitGuard.finish { sender.reply(toApplicationShouldTerminate: true) }
+        guard VideoEditorWindowController.confirmQuit() else { return .terminateCancel }
+        guard QuitGuard.needsTime || EditorWindowController.hasUnsavedChanges || VideoEditorWindowController.savesPending else { return .terminateNow }
+        QuitGuard.finish { saved in sender.reply(toApplicationShouldTerminate: saved) }
         return .terminateLater
     }
 
@@ -158,40 +163,47 @@ import SwiftUI
     #endif
 }
 
-/// Beenden der App, während noch etwas läuft: laufende Aufnahmen speichern (Bildschirmvideo, Scroll-Screenshot)
-/// und offene Schreibvorgänge abwarten — sonst gingen sie verloren.
+/// Beenden der App, während noch etwas läuft: laufende Aufnahmen speichern (Bildschirmvideo, Scroll-Screenshot),
+/// offene Editoren speichern und Schreibvorgänge abwarten — sonst gingen sie verloren.
 @MainActor enum QuitGuard {
-    /// Länger wartet Knips beim Beenden nicht.
+    /// Länger wartet Knips beim Beenden nicht. Nur ein Video, das gerade geschrieben wird, darf länger dauern.
     nonisolated static let timeout: TimeInterval = 10
-    private static var waiting: (() -> Void)?
+    private static var waiting: ((Bool) -> Void)?
 
     static var needsTime: Bool {
         RecordingController.shared.isBusy || ScrollCaptureController.shared.active || CaptureStore.shared.hasPendingWrites
+            || VideoEditorWindowController.isExporting
     }
 
-    static func finish() async {
+    /// `false`, wenn ein Video nicht gespeichert werden konnte (der Fehler stand schon im Dialog).
+    @discardableResult
+    static func finish() async -> Bool {
         await ScrollCaptureController.shared.finishForQuit()
         await RecordingController.shared.finishForQuit()
+        await EditorWindowController.saveAllForQuit()
         await CaptureStore.shared.waitForAllWrites()
+        return await VideoEditorWindowController.finishForQuit()
     }
 
-    /// Ruft `done` genau einmal auf: sobald alles fertig ist, spätestens nach `timeout` Sekunden.
-    static func finish(timeout: TimeInterval = timeout, then done: @escaping () -> Void) {
+    /// Ruft `done` genau einmal auf: sobald alles fertig ist, spätestens nach `timeout` Sekunden (`true` = beenden).
+    static func finish(timeout: TimeInterval = timeout, then done: @escaping (Bool) -> Void) {
         waiting = done
         Task {
-            await finish()
-            complete()
+            let saved = await finish()
+            complete(saved)
         }
         Task {
-            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-            complete()
+            repeat {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            } while VideoEditorWindowController.isExporting || VideoEditorWindowController.savesPending
+            complete(true)
         }
     }
 
-    private static func complete() {
+    private static func complete(_ saved: Bool) {
         let done = waiting
         waiting = nil
-        done?()
+        done?(saved)
     }
 }
 

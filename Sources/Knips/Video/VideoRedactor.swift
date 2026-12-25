@@ -107,11 +107,18 @@ enum VideoRedactor {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            box.session.exportAsynchronously { cont.resume() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                box.start { cont.resume() }
+            }
+        } onCancel: {
+            box.cancel()
         }
         poll.cancel()
         if session.status != .completed {
+            // Halbe Datei nie liegen lassen.
+            try? FileManager.default.removeItem(at: url)
+            if session.status == .cancelled || Task.isCancelled { throw CancellationError() }
             throw ExportError.failed(session.error?.localizedDescription ?? "Status \(session.status.rawValue)")
         }
         progress(1)
@@ -162,6 +169,11 @@ enum VideoRedactor {
 
     // MARK: Auto-Zensur
 
+    #if KNIPS_DEV
+    /// Nur Selbsttest: wie viele Einzelbilder wirklich gelesen wurden.
+    nonisolated(unsafe) static var debugRecognizedFrames = 0
+    #endif
+
     /// Texterkennung auf Einzelbildern (alle `step` Sekunden), Treffer werden zu Zeitbereichen verbunden.
     static func detect(asset: AVAsset, range: CMTimeRange, step: Double, style: RedactStyle,
                        kinds: Set<SensitiveDetector.Kind> = Set(SensitiveDetector.Kind.allCases),
@@ -179,20 +191,25 @@ enum VideoRedactor {
         struct Track { var rect: CGRect; var text: String; var first: Double; var last: Double }
         var open: [Track] = []
         var done: [Track] = []
+        var readable = 0
         var lastSignature: FrameSignature?
         var lastFindings: [SensitiveDetector.Finding]?
         for i in 0..<samples {
             try Task.checkCancellation()
             let t = min(end, start + Double(i) * step)
             guard let frame = try? await generator.image(at: CMTime(seconds: t, preferredTimescale: 600)).image else { continue }
+            readable += 1
             // Bildschirmaufnahmen stehen oft still: unverändertes Bild → Funde vom letzten Mal übernehmen.
             let signature = FrameSignature(frame)
             let findings: [SensitiveDetector.Finding]
             if let last = lastSignature, let cached = lastFindings, signature.matches(last) {
                 findings = cached
             } else {
+                #if KNIPS_DEV
+                debugRecognizedFrames += 1
+                #endif
                 let f = frame.width == Int(fullSize.width) ? 1 : fullSize.width / CGFloat(frame.width)
-                findings = SensitiveDetector.detectSync(in: frame, kinds: kinds).map {
+                findings = try SensitiveDetector.detectSync(in: frame, kinds: kinds).map {
                     SensitiveDetector.Finding(rect: CGRect(x: $0.rect.minX * f, y: $0.rect.minY * f, width: $0.rect.width * f, height: $0.rect.height * f),
                                               kind: $0.kind, text: $0.text)
                 }
@@ -217,6 +234,7 @@ enum VideoRedactor {
             open = still
             progress(Double(i + 1) / Double(samples))
         }
+        guard readable > 0 else { throw ExportError.failed("Das Video lässt sich nicht lesen") }
         done.append(contentsOf: open)
         // Zwischen zwei Stichproben kann der Text schon/noch sichtbar sein — Zeitbereich großzügig erweitern.
         return done.map { track in
@@ -294,18 +312,40 @@ enum VideoRedactor {
     }
 }
 
-/// AVAssetExportSession ist nicht Sendable; der Fortschritt wird nur gelesen.
+/// AVAssetExportSession ist nicht Sendable; der Fortschritt wird nur gelesen. Start und Abbruch nacheinander: Ein
+/// Export, der vor dem Start abgebrochen wurde, darf nicht mehr starten (AVFoundation wirft sonst eine Ausnahme).
 private final class SessionBox: @unchecked Sendable {
     let session: AVAssetExportSession
+    private let lock = NSLock()
+    private var started = false
+    private var cancelled = false
+
     init(_ s: AVAssetExportSession) { session = s }
+
+    func start(_ done: @escaping @Sendable () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !cancelled else { return done() }
+        started = true
+        session.exportAsynchronously(completionHandler: done)
+    }
+
+    func cancel() {
+        lock.lock()
+        defer { lock.unlock() }
+        cancelled = true
+        if started { session.cancelExport() }
+    }
 }
 
-/// Winziges Graustufenbild (32×18) zum Erkennen unveränderter Frames.
+/// Graustufenbild (512×288) zum Erkennen unveränderter Bilder vor der Texterkennung. Verglichen wird Punkt für Punkt,
+/// nicht im Mittel: Eine einzelne neu getippte Zeile verändert den Mittelwert kaum, soll aber sicher gelesen werden.
+/// Kompressionsrauschen bleibt unter 20 Helligkeitsstufen; im Zweifel wird einmal zu oft erkannt.
 struct FrameSignature {
     let pixels: [UInt8]
 
     init(_ image: CGImage) {
-        let w = 32, h = 18
+        let w = 512, h = 288
         var buffer = [UInt8](repeating: 0, count: w * h)
         // Der Zeiger gilt nur innerhalb des Blocks — der Kontext darf ihn nicht überleben.
         buffer.withUnsafeMutableBytes { raw in
@@ -319,9 +359,12 @@ struct FrameSignature {
 
     func matches(_ other: FrameSignature) -> Bool {
         guard pixels.count == other.pixels.count else { return false }
-        var diff = 0
-        for i in pixels.indices { diff += abs(Int(pixels[i]) - Int(other.pixels[i])) }
-        return Double(diff) / Double(pixels.count) < 1.5
+        return pixels.withUnsafeBufferPointer { a in
+            other.pixels.withUnsafeBufferPointer { b in
+                for i in a.indices where abs(Int(a[i]) - Int(b[i])) > 20 { return false }
+                return true
+            }
+        }
     }
 }
 

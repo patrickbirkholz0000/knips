@@ -56,7 +56,7 @@ struct HUDView: View {
     static func tint(for symbol: String) -> NSColor {
         if symbol.hasPrefix("checkmark") { return Brand.Dark.success }
         if symbol.contains("exclamationmark") { return Brand.Dark.warn }
-        if symbol.hasPrefix("trash") { return Brand.Dark.muted }
+        if symbol.hasPrefix("trash") || symbol.hasPrefix("xmark") { return Brand.Dark.muted }
         return Brand.Dark.accent
     }
 

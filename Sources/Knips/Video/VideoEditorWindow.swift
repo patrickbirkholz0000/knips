@@ -68,19 +68,57 @@ import SwiftUI
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
+    #if KNIPS_DEV
+    /// Nur Selbsttest: gilt als offen, ohne auf dem Bildschirm zu erscheinen; Dialoge beantwortet `debugAnswer`.
+    static func debugOpen(_ editor: VideoEditorWindowController) { open[editor.model.item.id] = editor }
+    static var debugAnswer: NSApplication.ModalResponse?
+    func debugCopy() { copyFile() }
+    func debugSave(close: Bool) { save(close: close) }
+    #endif
+
+    /// Offene Editoren mit Zensur oder Kürzung, die noch nicht im Video stehen.
+    static var hasUnsavedChanges: Bool { open.values.contains { $0.model.dirty } }
+    /// Ein Video oder GIF wird gerade geschrieben.
+    static var isExporting: Bool { open.values.contains { $0.model.isExporting || $0.saving != nil } }
+
+    /// Läuft, sobald gespeichert werden soll — auch solange es noch auf die Auto-Zensur wartet.
+    private var saving: Task<Void, Never>?
+
+    /// Speichert und schließt auf Wunsch. Läuft noch etwas (Auto-Zensur, „Folgen“, GIF), kommt das Speichern danach —
+    /// es ging vorher still unter.
     private func save(close: Bool) {
-        Task {
-            let ok = await model.save()
-            if ok && close {
-                allowClose = true
-                window?.close()
-            }
+        if close { closesAfterSave = true }
+        guard saving == nil else { return }   // ⌘S zweimal: ein Speichern genügt
+        saving = Task {
+            let ok = await saveWhenIdle(note: "wird danach gespeichert")
+            saving = nil
+            if ok && closesAfterSave { closeNow() }
+            closesAfterSave = false
         }
+    }
+
+    private var closesAfterSave = false
+
+    private func saveWhenIdle(note: String) async -> Bool {
+        if model.job != nil {
+            model.busyNote = note
+            await model.waitUntilIdle()
+            model.busyNote = nil
+        }
+        // Ohne Änderung steht das Video schon richtig da: nicht noch einmal minutenlang schreiben.
+        if !model.dirty, FileManager.default.fileExists(atPath: model.item.fileURL.path) { return true }
+        return await model.save()
+    }
+
+    private func closeNow() {
+        allowClose = true
+        window?.close()
     }
 
     private func copyFile() {
         Task {
-            if model.dirty { _ = await model.save() }
+            // Speichern gescheitert oder abgebrochen: nie die alte Datei kopieren, in der die Zensur noch fehlt.
+            guard await saveWhenIdle(note: "wird danach kopiert") else { return }
             Clipboard.copy(fileURL: model.item.fileURL)
             model.showToast("Datei kopiert — in Slack, Mail usw. einfügen")
         }
@@ -89,23 +127,89 @@ import SwiftUI
     @objc func saveDocument(_ sender: Any?) { save(close: false) }
     @objc func undo(_ sender: Any?) { model.undo() }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if allowClose || !model.dirty { return true }
+    private enum Answer { case save, discard, cancel }
+
+    private func askToSave() -> Answer {
         let alert = NSAlert()
         alert.messageText = "Änderungen am Video speichern?"
         alert.informativeText = "Zensur und Kürzung werden erst beim Speichern ins Video geschrieben."
         alert.addButton(withTitle: "Speichern")
         alert.addButton(withTitle: "Verwerfen")
         alert.addButton(withTitle: "Abbrechen")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            save(close: true)
-            return false
-        case .alertSecondButtonReturn:
-            return true
-        default:
+        #if KNIPS_DEV
+        let response = Self.debugAnswer ?? alert.runModal()
+        #else
+        let response = alert.runModal()
+        #endif
+        switch response {
+        case .alertFirstButtonReturn: return .save
+        case .alertSecondButtonReturn: return .discard
+        default: return .cancel
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if allowClose { return true }
+        if model.isExporting {
+            // Video oder GIF wird gerade geschrieben: erst fertig werden lassen. „Abbrechen“ steht daneben.
+            guard model.busyNote == nil else { return false }
+            model.busyNote = "Fenster schließt danach"
+            Task {
+                await model.waitUntilIdle()
+                model.busyNote = nil
+                window?.performClose(nil)
+            }
             return false
         }
+        guard model.dirty else { return true }
+        switch askToSave() {
+        case .save:
+            save(close: true)
+            return false
+        case .discard: return true
+        case .cancel: return false
+        }
+    }
+
+    // MARK: Beenden der App
+
+    /// Fragt für jedes Video mit ungespeicherten Änderungen wie beim Schließen. `false`: Knips läuft weiter.
+    static func confirmQuit() -> Bool {
+        savesForQuit.removeAll()
+        for editor in Array(open.values) where editor.model.dirty && !editor.model.isExporting && editor.saving == nil {
+            editor.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            switch editor.askToSave() {
+            case .save: savesForQuit.insert(editor.model.item.id)
+            case .discard: break
+            case .cancel:
+                savesForQuit.removeAll()
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Videos, für die beim Beenden „Speichern“ gewählt wurde.
+    private static var savesForQuit: Set<UUID> = []
+    static var savesPending: Bool { !savesForQuit.isEmpty }
+
+    /// Schreibt gewählte Videos und wartet auf laufende Exporte. `false`, wenn eines nicht gespeichert werden konnte —
+    /// dann bleibt Knips offen, sonst wäre die Zensur weg.
+    static func finishForQuit() async -> Bool {
+        var ok = true
+        for editor in Array(open.values) {
+            if savesForQuit.contains(editor.model.item.id) {
+                if !(await editor.saveWhenIdle(note: "wird danach gespeichert")) { ok = false }
+            } else if let saving = editor.saving {
+                await saving.value
+                if editor.model.dirty { ok = false }   // nicht gespeichert (Fehler stand im Dialog) oder seitdem geändert
+            } else if editor.model.isExporting {
+                await editor.model.waitUntilIdle()
+            }
+        }
+        savesForQuit.removeAll()
+        return ok
     }
 
     // Im Vollbild läge die leere Werkzeugleiste als eigenes Fenster über der oberen Leiste — dort ausblenden.
@@ -369,9 +473,11 @@ struct VideoEditorRoot: View {
             ZStack(alignment: .bottom) {
                 VideoCanvasHost(canvas: canvas)
                 if let busy = model.busy {
-                    EditorHUD(text: busy, progress: model.progress ?? 0).padding(.bottom, 16)
+                    EditorHUD(text: [busy, model.busyNote].compactMap { $0 }.joined(separator: " · "), progress: model.progress ?? 0,
+                              cancel: model.cancelWork)
+                        .padding(.bottom, 16)
                 } else if let toast = model.toast {
-                    EditorHUD(text: toast, symbol: "checkmark.circle.fill").padding(.bottom, 16)
+                    EditorHUD(text: toast, symbol: model.toastSymbol).padding(.bottom, 16)
                 }
             }
             .padding(.horizontal, EditorChrome.margin)

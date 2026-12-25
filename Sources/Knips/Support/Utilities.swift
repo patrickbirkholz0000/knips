@@ -504,7 +504,15 @@ extension Comparable {
 }
 
 @MainActor enum Alerts {
+    #if KNIPS_DEV
+    /// Nur Selbsttests: Meldungen sammeln statt einen Dialog zu zeigen.
+    static var debugErrors: [String]?
+    #endif
+
     static func error(_ title: String, _ error: Error? = nil, info: String? = nil) {
+        #if KNIPS_DEV
+        if debugErrors != nil { debugErrors?.append(title); return }
+        #endif
         let a = NSAlert()
         a.messageText = title
         a.informativeText = info ?? error?.localizedDescription ?? ""

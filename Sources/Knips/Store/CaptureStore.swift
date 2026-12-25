@@ -88,7 +88,7 @@ struct VideoRedaction: Codable, Identifiable, Equatable {
     }
 }
 
-struct VideoDocument: Codable {
+struct VideoDocument: Codable, Equatable {
     var version = 1
     var trimStart: Double?
     var trimEnd: Double?
@@ -112,7 +112,11 @@ struct VideoDocument: Codable {
     private init() {
         Paths.ensure(Paths.items)
         load()
-        Task.detached(priority: .utility) { Self.cleanTemp() }
+        Task {
+            // Erst retten, dann aufräumen. In der Test-Sandbox gehört `$TMPDIR/Knips` der installierten App.
+            if Paths.testRoot == nil, !Self.otherInstanceRuns { await self.rescueRecordings(in: Paths.temp) }
+            Task.detached(priority: .utility) { Self.cleanTemp() }
+        }
         // Knips läuft oft wochenlang durch: abgelaufene Originale nicht nur beim Start entfernen.
         housekeeping = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { _ in
             onMainActor { CaptureStore.shared.purgeExpired() }
@@ -254,37 +258,70 @@ struct VideoDocument: Codable {
         DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: work)
     }
 
-    func addVideo(from tempURL: URL, scale: CGFloat) async throws -> CaptureItem {
-        let id = UUID()
-        let output = try uniqueOutputURL(base: "Knips Aufnahme \(Format.fileDate.string(from: Date()))", ext: "mp4")
-        reservedNames.insert(output.path)
-        defer { reservedNames.remove(output.path) }
+    /// Übernimmt eine fertige Aufnahme. Reihenfolge so, dass ein Absturz oder Beenden mittendrin nie das Video kostet:
+    /// erst das Original samt Eintrag sichern (eine Umbenennung, sofort), dann die Datei in den Ablageordner legen —
+    /// auf ein anderes Laufwerk wird dabei echt kopiert, das dauert.
+    func addVideo(from tempURL: URL, scale: CGFloat, createdAt: Date = Date()) async throws -> CaptureItem {
         let asset = AVURLAsset(url: tempURL)
         let duration = try await asset.load(.duration).seconds
         let size = try await VideoInfo.pixelSize(of: asset)
-        var item = CaptureItem(id: id, kind: .video, createdAt: Date(), fileURL: output,
+        var item = CaptureItem(id: UUID(), kind: .video, createdAt: createdAt, fileURL: tempURL,
                                pixelWidth: Int(size.width), pixelHeight: Int(size.height), scale: Double(scale), duration: duration)
         let dir = directory(for: item), original = originalURL(for: item)
-        // Auf ein anderes Laufwerk wird echt kopiert — das dauert bei langen Videos und darf nie den
-        // Hauptthread aufhalten. Schlägt es fehl, kommt die Aufnahme zurück an ihren alten Platz.
-        try await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            try fm.moveItem(at: tempURL, to: original)
-            do {
-                try Self.linkOrCopy(original, to: output)
-            } catch {
-                try? fm.removeItem(at: output)
-                try? fm.moveItem(at: original, to: tempURL)
-                try? fm.removeItem(at: dir)
-                throw StoreError.videoCopy(tempURL, error)
-            }
-        }.value
-        if let thumb = await ImageIOHelper.videoThumbnail(output, maxPixel: 640) { writeThumbnail(thumb, for: item) }
+        item.fileURL = original
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                let fm = FileManager.default
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                try fm.moveItem(at: tempURL, to: original)
+            }.value
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            throw StoreError.videoMove(tempURL, error)
+        }
         item.revision = 1
         persist(item)
-        items.insert(item, at: 0)
+        beginWrite(item.id)
+        defer { endWrite(item.id) }
+        item = await placeVideo(item)
+        if let thumb = await ImageIOHelper.videoThumbnail(original, maxPixel: 640) { writeThumbnail(thumb, for: item) }
+        items.insert(item, at: items.firstIndex { $0.createdAt <= createdAt } ?? items.count)
         return item
+    }
+
+    /// Legt ein Video, das bisher nur als Original in Knips liegt, in den Ablageordner. Klappt das dort nicht (Laufwerk
+    /// voll oder gerade abgezogen), kommt es in den Standardordner; geht auch das nicht, bleibt es in Knips und der
+    /// nächste Start versucht es noch einmal.
+    private func placeVideo(_ item: CaptureItem) async -> CaptureItem {
+        let base = "Knips Aufnahme \(Format.fileDate.string(from: item.createdAt))"
+        let original = originalURL(for: item)
+        var failure: Error?
+        var folders: [URL?] = [nil]   // zuerst der eingestellte
+        if let fallback = Self.defaultFolder, fallback.standardizedFileURL.path != AppSettings.shared.saveFolder.standardizedFileURL.path {
+            folders.append(fallback)
+        }
+        for folder in folders {
+            do {
+                let output = try uniqueOutputURL(base: base, ext: "mp4", in: folder)
+                reservedNames.insert(output.path)
+                defer { reservedNames.remove(output.path) }
+                try await Task.detached(priority: .userInitiated) { try Self.linkOrCopy(original, to: output) }.value
+                var placed = item
+                placed.fileURL = output
+                persist(placed)
+                if let failure { reportWriteFailure(failure, "Video liegt in „Bilder/Knips“, nicht im Ablageordner") }
+                return placed
+            } catch {
+                failure = failure ?? error
+            }
+        }
+        if let failure { reportWriteFailure(failure, "Video liegt vorerst nur in Knips, nicht im Ablageordner") }
+        return item
+    }
+
+    /// Liegt die Datei noch nicht im Ablageordner (siehe `placeVideo`)?
+    private func isUnplaced(_ item: CaptureItem) -> Bool {
+        item.fileURL.standardizedFileURL.path == originalURL(for: item).standardizedFileURL.path
     }
 
     func addGIF(at url: URL, size: CGSize, duration: Double) -> CaptureItem {
@@ -361,22 +398,36 @@ struct VideoDocument: Codable {
     @discardableResult
     func saveVideo(exported url: URL?, document: VideoDocument, for item: CaptureItem) async throws -> CaptureItem {
         let docData = try JSONEncoder().encode(document)
-        let docURL = documentURL(for: item), fileURL = item.fileURL, original = originalURL(for: item)
+        // Liegt das Video noch nicht im Ablageordner, zeigt der Eintrag auf das Original — das wird nie überschrieben.
+        let fileURL = isUnplaced(item) ? try uniqueOutputURL(base: "Knips Aufnahme \(Format.fileDate.string(from: item.createdAt))", ext: "mp4") : item.fileURL
+        let docURL = documentURL(for: item), original = originalURL(for: item)
         // Verschieben bzw. Kopieren (anderes Laufwerk) im Hintergrund, nie im Hauptthread.
         try await Task.detached(priority: .userInitiated) {
-            try docData.write(to: docURL, options: .atomic)
+            // Erst die neue Fassung vollständig danebenlegen, dann tauschen: Bricht das Kopieren ab, bleibt die alte.
+            let fresh = Self.partURL(for: fileURL)
             let fm = FileManager.default
-            if fm.fileExists(atPath: fileURL.path) { try fm.removeItem(at: fileURL) }
-            if let url {
-                try fm.moveItem(at: url, to: fileURL)
-            } else {
-                // Keine Änderungen: Ablage wieder auf das Original zeigen lassen.
-                try Self.linkOrCopy(original, to: fileURL)
+            try? fm.removeItem(at: fresh)
+            do {
+                if let url {
+                    try fm.moveItem(at: url, to: fresh)
+                } else {
+                    // Keine Änderungen: Ablage wieder auf das Original zeigen lassen.
+                    try Self.linkOrCopy(original, to: fresh)
+                }
+                try docData.write(to: docURL, options: .atomic)
+                // Ersetzt in einem Schritt: Es gibt keinen Moment ohne Datei.
+                guard rename(fresh.path, fileURL.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            } catch {
+                try? fm.removeItem(at: fresh)
+                throw error
             }
         }.value
-        let duration = try? await AVURLAsset(url: item.fileURL).load(.duration).seconds
-        if let thumb = await ImageIOHelper.videoThumbnail(item.fileURL, maxPixel: 640) { writeThumbnail(thumb, for: item) }
-        return bump(item) { $0.duration = duration ?? $0.duration }
+        let duration = try? await AVURLAsset(url: fileURL).load(.duration).seconds
+        if let thumb = await ImageIOHelper.videoThumbnail(fileURL, maxPixel: 640) { writeThumbnail(thumb, for: item) }
+        return bump(item) {
+            $0.fileURL = fileURL
+            $0.duration = duration ?? $0.duration
+        }
     }
 
     func delete(_ item: CaptureItem) {
@@ -384,12 +435,14 @@ struct VideoDocument: Codable {
         memory.removeAll { $0.0 == item.id }
         let pending = writes[item.id]
         writes[item.id] = nil
-        let dir = directory(for: item)
+        let dir = directory(for: item), original = originalURL(for: item)
         // Erst nach dem letzten Schreibvorgang löschen, sonst legt er die Datei wieder an.
         Task.detached {
             await pending?.value
             let fm = FileManager.default
             if fm.fileExists(atPath: item.fileURL.path) { try? fm.trashItem(at: item.fileURL, resultingItemURL: nil) }
+            // Das Original zuerst: Bliebe es ohne Eintrag liegen, holte der nächste Start die Aufnahme zurück.
+            try? fm.removeItem(at: original)
             try? fm.removeItem(at: dir)
         }
     }
@@ -409,9 +462,13 @@ struct VideoDocument: Codable {
 
     /// Entfernt alle Originale (Bearbeitung danach nicht mehr umkehrbar). Dateien im Ablageordner bleiben.
     func purgeOriginals() {
-        try? FileManager.default.removeItem(at: Paths.items)
-        Paths.ensure(Paths.items)
-        items.removeAll()
+        // Was noch gar nicht im Ablageordner liegt, ist kein zweites Exemplar und bleibt.
+        let keep = items.filter { isUnplaced($0) || isWriting($0.id) }
+        let names = Set(keep.map(\.id.uuidString))
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: Paths.items, includingPropertiesForKeys: nil)) ?? []
+        for dir in dirs where !names.contains(dir.lastPathComponent) { try? FileManager.default.removeItem(at: dir) }
+        items = keep
+        memory.removeAll { !names.contains($0.0.uuidString) }
     }
 
     // MARK: Intern
@@ -452,10 +509,11 @@ struct VideoDocument: Codable {
     /// alle 6 h). Die Dateien im Ablageordner bleiben; was gerade geschrieben wird, kommt beim nächsten Mal dran.
     func purgeExpired(now: Date = Date(), days: Int? = nil) {
         let days = days ?? AppSettings.shared.retentionDays
-        Task.detached(priority: .utility) { Self.cleanTemp() }
+        let recording = RecordingController.shared.activeFiles
+        Task.detached(priority: .utility) { Self.cleanTemp(keeping: recording) }
         guard days > 0 else { return }
         let cutoff = now.addingTimeInterval(-Double(days) * 24 * 3600)
-        let expired = items.filter { $0.createdAt < cutoff && !isWriting($0.id) }
+        let expired = items.filter { $0.createdAt < cutoff && !isWriting($0.id) && !isUnplaced($0) }
         guard !expired.isEmpty else { return }
         let ids = Set(expired.map(\.id))
         items.removeAll { ids.contains($0.id) }
@@ -468,42 +526,130 @@ struct VideoDocument: Codable {
     /// Reste in `$TMPDIR/Knips` (Aufnahmen und Exporte, etwa nach einem Absturz): alles, woran seit einer
     /// Stunde nicht mehr geschrieben wurde. Eine laufende Aufnahme schreibt ständig und bleibt unberührt.
     /// In der Test-Sandbox nur mit eigenem Ordner — `$TMPDIR/Knips` gehört dann der installierten App.
-    nonisolated static func cleanTemp(olderThan age: TimeInterval = 3600, in folder: URL? = nil) {
+    nonisolated static func cleanTemp(olderThan age: TimeInterval = 3600, in folder: URL? = nil, keeping kept: Set<String> = []) {
         guard folder != nil || Paths.testRoot == nil else { return }
         let folder = folder ?? Paths.temp
         let fm = FileManager.default
         let cutoff = Date().addingTimeInterval(-age)
         guard let entries = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
-        for url in entries {
+        for url in entries where !kept.contains(url.lastPathComponent) {
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             if modified < cutoff { try? fm.removeItem(at: url) }
         }
+    }
+
+    /// Läuft Knips zweimal (etwa direkt aus dem DMG), gehört eine Datei im Temp-Ordner vielleicht einer Aufnahme dort.
+    private static var otherInstanceRuns: Bool {
+        guard let id = Bundle.main.bundleIdentifier else { return false }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id).contains { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+    }
+
+    /// Bildschirmaufnahmen, die nie zu Ende kamen (Absturz, Stromausfall): `aufnahme-<uuid>.mp4`, mit zwei Tonspuren
+    /// `aufnahme-<uuid>.spuren.mp4`. Lesbar sind sie dank der Zwischenstände des Recorders.
+    nonisolated static func interruptedRecordings(in folder: URL) -> [URL] {
+        let entries = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return entries.filter {
+            $0.lastPathComponent.hasPrefix("aufnahme-") && $0.pathExtension == "mp4"
+                && ((try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0
+        }
+    }
+
+    /// Holt unterbrochene Aufnahmen in den Ablageordner. Unlesbare (Abbruch in den ersten Sekunden) räumt `cleanTemp` weg.
+    @discardableResult
+    func rescueRecordings(in folder: URL) async -> [CaptureItem] {
+        var rescued: [CaptureItem] = []
+        for url in Self.interruptedRecordings(in: folder) {
+            guard let duration = try? await AVURLAsset(url: url).load(.duration).seconds, duration > 0.5 else { continue }
+            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+            var source = url
+            if url.lastPathComponent.hasSuffix(".spuren.mp4") {
+                // Mikrofon und Computerton wie sonst nach dem Stopp zu einer Spur mischen.
+                let mixed = folder.appendingPathComponent("gerettet-\(UUID().uuidString).mp4")
+                if (try? await AudioMixdown.mix(url, to: mixed, deadline: nil)) != nil {
+                    source = mixed
+                } else {
+                    try? FileManager.default.removeItem(at: mixed)
+                }
+            }
+            guard let item = try? await addVideo(from: source, scale: 1, createdAt: date) else { continue }
+            if source != url { try? FileManager.default.removeItem(at: url) }
+            rescued.append(item)
+        }
+        if let last = rescued.last {
+            Log.info("Unterbrochene Aufnahmen gerettet: \(rescued.count)")
+            HUD.show("Unterbrochene Aufnahme gerettet", symbol: "lifepreserver.fill")
+            if AppSettings.shared.showQuickAccess, let screen = NSScreen.main { QuickAccessController.shared.show(last, on: screen) }
+        }
+        return rescued
     }
 
     private func load() {
         let fm = FileManager.default
         guard let dirs = try? fm.contentsOfDirectory(at: Paths.items, includingPropertiesForKeys: nil) else { return }
         var loaded: [CaptureItem] = []
+        var orphans: [URL] = []
         // Originale + Bearbeitungsstand verfallen nach der eingestellten Frist; die Dateien im Ablageordner bleiben.
         let days = AppSettings.shared.retentionDays
         let cutoff = days > 0 ? Date().addingTimeInterval(-Double(days) * 24 * 3600) : .distantPast
         for dir in dirs {
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("item.json")),
                   let item = try? JSONDecoder().decode(CaptureItem.self, from: data) else {
-                try? fm.removeItem(at: dir)
+                // Original ohne lesbaren Eintrag (Absturz, volle Platte): zurückholen statt löschen, solange es nicht
+                // ohnehin abgelaufen ist.
+                if let original = Self.orphanedOriginal(in: dir, newerThan: cutoff) {
+                    orphans.append(original)
+                } else {
+                    try? fm.removeItem(at: dir)
+                }
                 continue
             }
-            if item.createdAt < cutoff {
+            if item.createdAt < cutoff, !isUnplaced(item) {
                 try? fm.removeItem(at: dir)
                 continue
             }
             loaded.append(item)
         }
         items = loaded.sorted { $0.createdAt > $1.createdAt }
+        let unplaced = items.filter { $0.kind == .video && isUnplaced($0) }
+        guard !orphans.isEmpty || !unplaced.isEmpty else { return }
+        Task { await self.recover(orphans, unplaced: unplaced) }
     }
 
-    private func uniqueOutputURL(base: String, ext: String) throws -> URL {
-        let preferred = AppSettings.shared.saveFolder
+    /// Video, GIF oder Bild in einem Ordner ohne Eintrag.
+    nonisolated static func orphanedOriginal(in dir: URL, newerThan cutoff: Date) -> URL? {
+        for name in ["original.mp4", "original.png"] {
+            let url = dir.appendingPathComponent(name)
+            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]), (values.fileSize ?? 0) > 0 else { continue }
+            return (values.contentModificationDate ?? .distantPast) >= cutoff ? url : nil
+        }
+        return nil
+    }
+
+    /// Aufnahmen, die beim letzten Mal nicht zu Ende abgelegt wurden (Absturz, Stromausfall, volles Laufwerk).
+    private func recover(_ orphans: [URL], unplaced: [CaptureItem]) async {
+        for item in unplaced {
+            beginWrite(item.id)
+            let placed = await placeVideo(item)
+            endWrite(item.id)
+            if let i = items.firstIndex(where: { $0.id == item.id }) { items[i] = placed }
+            Log.info("Aufnahme nachträglich abgelegt: \(!isUnplaced(placed))")
+        }
+        for original in orphans {
+            let dir = original.deletingLastPathComponent()
+            let date = (try? original.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+            if original.pathExtension == "mp4" {
+                // Unlesbar: nichts zu retten.
+                if let added = try? await addVideo(from: original, scale: 1, createdAt: date) { Log.info("Aufnahme zurückgeholt: \(added.title)") }
+            } else if let image = ImageIOHelper.load(original), let added = try? addImage(image, scale: 1) {
+                await waitUntilWritten(added.id)
+                Log.info("Aufnahme zurückgeholt: \(added.title)")
+            }
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    private func uniqueOutputURL(base: String, ext: String, in other: URL? = nil) throws -> URL {
+        let preferred = other ?? AppSettings.shared.saveFolder
         let (folder, fellBack) = try Self.usableFolder(preferred, fallback: Self.defaultFolder)
         if fellBack {
             Log.error("Ablageordner nicht erreichbar: \(preferred.path) – gespeichert in \(folder.path)")
@@ -520,9 +666,22 @@ struct VideoDocument: Codable {
 
     /// Standard-Ablage `~/Pictures/Knips` — Ausweichziel, wenn der eingestellte Ordner nicht erreichbar ist.
     static var defaultFolder: URL? {
+        #if KNIPS_DEV
+        if let debugDefaultFolder { return debugDefaultFolder }
+        #endif
         if Paths.testRoot != nil { return nil }
         return FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first?.appendingPathComponent("Knips", isDirectory: true)
     }
+
+    #if KNIPS_DEV
+    /// Nur Test-Sandbox: Ausweichordner statt `~/Pictures/Knips`.
+    static var debugDefaultFolder: URL?
+    /// Nur Test-Sandbox: Einträge neu von der Platte lesen, wie nach einem Neustart.
+    func debugReload() {
+        items.removeAll()
+        load()
+    }
+    #endif
 
     /// Ablageordner anlegen und prüfen. Ist er nicht erreichbar (Netzlaufwerk nicht eingehängt, keine
     /// Schreibrechte), kommt `fallback` zum Zug; `true` = ausgewichen.
@@ -545,20 +704,36 @@ struct VideoDocument: Codable {
     }
 
     /// Hardlink spart bei Videos den doppelten Platz; beim Speichern wird die Ablage atomar ersetzt,
-    /// das Original bleibt dadurch unberührt.
-    nonisolated private static func linkOrCopy(_ src: URL, to dst: URL) throws {
-        do { try FileManager.default.linkItem(at: src, to: dst) } catch { try FileManager.default.copyItem(at: src, to: dst) }
+    /// das Original bleibt dadurch unberührt. Kopiert wird erst unter anderem Namen: Bricht es ab, liegt nie ein
+    /// halbes Video im Ablageordner.
+    nonisolated static func linkOrCopy(_ src: URL, to dst: URL) throws {
+        let fm = FileManager.default
+        if (try? fm.linkItem(at: src, to: dst)) != nil { return }
+        let part = partURL(for: dst)
+        try? fm.removeItem(at: part)
+        do {
+            try fm.copyItem(at: src, to: part)
+            try fm.moveItem(at: part, to: dst)
+        } catch {
+            try? fm.removeItem(at: part)
+            throw error
+        }
+    }
+
+    /// Versteckter Name neben dem Ziel, solange die Datei noch nicht vollständig ist.
+    nonisolated static func partURL(for url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent(".\(url.deletingPathExtension().lastPathComponent).teil.\(url.pathExtension)")
     }
 
     enum StoreError: LocalizedError {
         case encode, read
-        case videoCopy(URL, Error)
+        case videoMove(URL, Error)
         var errorDescription: String? {
             switch self {
             case .encode: "Das Bild konnte nicht als PNG gespeichert werden."
             case .read: "Die Datei konnte nicht gelesen werden."
-            case .videoCopy(let temp, let error):
-                "Das Video konnte nicht in den Ablageordner kopiert werden (\(error.localizedDescription)). "
+            case .videoMove(let temp, let error):
+                "Das Video konnte nicht übernommen werden (\(error.localizedDescription)). "
                     + "Die Aufnahme liegt vorerst unter \(temp.path) – bitte gleich sichern, Knips räumt den Ordner nach einer Stunde auf."
             }
         }

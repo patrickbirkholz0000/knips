@@ -11,9 +11,10 @@ import Vision
 @MainActor enum SelfTest {
     static func run(_ args: [String]) -> Int32 {
         guard args.count >= 2 else {
-            print("Aufruf: --selftest render|detect|ui|selection|settings|links|telemetry|update|video|capture|record <ordner>")
+            print("Aufruf: --selftest render|detect|ui|selection|settings|links|telemetry|update|video|safety|robust|capture|record <ordner>")
             return 2
         }
+        setvbuf(stdout, nil, _IOLBF, 0)   // Zeile für Zeile, auch in eine Datei — nach einem Absturz fehlt sonst alles
         let out = URL(fileURLWithPath: args[1], isDirectory: true)
         Paths.ensure(out)
         setenv("KNIPS_TEST_DIR", out.appendingPathComponent("sandbox").path, 1)
@@ -23,6 +24,12 @@ import Vision
             return 1
         }
         UserDefaults.standard.removePersistentDomain(forName: UserDefaults.sandboxSuite)
+        // Eigene Domäne für gleichzeitige Läufe: nichts zurücklassen.
+        defer {
+            if ProcessInfo.processInfo.environment["KNIPS_TEST_DOMAIN"] != nil {
+                UserDefaults.standard.removePersistentDomain(forName: UserDefaults.sandboxSuite)
+            }
+        }
         do {
             switch args[0] {
             case "render": try render(out)
@@ -75,6 +82,9 @@ import Vision
             case "stitch": try stitch(out)
             case "ocr-bench": try ocrBench(out)
             case "robust": try robust(out)
+            case "safety":
+                NSApp.setActivationPolicy(.accessory)
+                try runAsync { try await safety(out) }
             case "chrome": try runAsync { try await chrome(out) }
             case "update":
                 let feed = args.count > 2 ? URL(fileURLWithPath: args[2], isDirectory: true) : nil
@@ -198,7 +208,7 @@ import Vision
 
     static func detect(_ out: URL) throws {
         let base = sampleImage()
-        let findings = SensitiveDetector.detectSync(in: base)
+        let findings = try SensitiveDetector.detectSync(in: base)
         for f in findings { print("  \(f.kind.title): \(f.text) @ \(Int(f.rect.minX)),\(Int(f.rect.minY)) \(Int(f.rect.width))×\(Int(f.rect.height))") }
         var doc = ImageDocument()
         for f in findings {
@@ -211,7 +221,7 @@ import Vision
         }
         // Großes Bild (wird für die Erkennung verkleinert): Fundstellen müssen genau doppelt so groß sein.
         let big = sampleImage(width: 2800, height: 1760, scale: 4)
-        let bigFindings = SensitiveDetector.detectSync(in: big)
+        let bigFindings = try SensitiveDetector.detectSync(in: big)
         for f in bigFindings { print("  2×: \(f.kind.title) @ \(Int(f.rect.minX)),\(Int(f.rect.minY)) \(Int(f.rect.width))×\(Int(f.rect.height))") }
         if let big = Renderer.render(base: big, document: ImageDocument(annotations: bigFindings.map {
             var a = Annotation(kind: .redact, start: $0.rect.origin, end: CGPoint(x: $0.rect.maxX, y: $0.rect.maxY))
@@ -1370,7 +1380,7 @@ import Vision
 
         for run in ["kalt", "warm"] {
             t = CFAbsoluteTimeGetCurrent()
-            let found = SensitiveDetector.detectSync(in: image)
+            let found = try SensitiveDetector.detectSync(in: image)
             print("Auto-Zensur 4K (\(run))        \(ms(t))  (\(found.count) Funde)")
         }
         t = CFAbsoluteTimeGetCurrent()
@@ -1432,12 +1442,12 @@ import Vision
         bar.redactStyle = .solid
         editor.model.checkpoint()
         editor.model.annotations = [bar]
-        editor.save(close: false)
+        editor.perform(.save)
         await store.waitUntilWritten(item.id)
         let saved = store.item(with: item.id)!
         // Rahmen: 48 pt Abstand → in voller Auflösung (Ausgabe „Automatisch“) 2800+192 × 1760+192
         editor.model.setFrame(FrameStyle(gradient: 0, padding: 48, cornerRadius: 12, shadow: true))
-        editor.save(close: false)
+        editor.perform(.save)
         await store.waitUntilWritten(item.id)
         if let framed = ImageIOHelper.load(store.item(with: item.id)!.fileURL) {
             print("Mit Rahmen: \(framed.width)×\(framed.height) (erwartet 2992×1952)")
@@ -1446,7 +1456,7 @@ import Vision
         editor.window?.setContentSize(NSSize(width: 1180, height: 700))
         try await windowShot(editor.window!, out.appendingPathComponent("ausgabe-rahmen-editor.png"))
         editor.model.setFrame(nil)
-        editor.save(close: false)
+        editor.perform(.save)
         await store.waitUntilWritten(item.id)
         print("Editor gespeichert: \(describe(saved.fileURL)) · Original \(describe(store.originalURL(for: saved))) · Dokument \(store.loadImageDocument(for: saved).annotations.count) Balken")
         if let img = ImageIOHelper.load(saved.fileURL) {
@@ -1522,7 +1532,7 @@ import Vision
         emailRedaction.redactStyle = .solid
         shotEditor.model.checkpoint()
         shotEditor.model.annotations = [emailRedaction]
-        shotEditor.save(close: true)
+        shotEditor.perform(.done)
         let dark = pasted().map { brightness($0, inPaste($0)) } ?? -1
         check(dark >= 0 && dark < 0.1, "nach Zensieren + „Fertig“: zensierte Fassung in der Zwischenablage (\(String(format: "%.2f", dark)))")
         board.clearContents()
@@ -1530,7 +1540,7 @@ import Vision
         let again = EditorWindowController(item: store.item(with: shot.id)!, base: image, document: store.loadImageDocument(for: shot), tool: .redact)
         again.model.checkpoint()
         again.model.annotations = []
-        again.save(close: true)
+        again.perform(.done)
         check(board.string(forType: .string) == "fremd" && pasted() == nil, "inzwischen etwas anderes kopiert: bleibt unberührt")
         let changes = board.changeCount
         let linked = CaptureCoordinator.shared.finish(image: image, scale: 2, screen: screen, source: .link)
@@ -1685,7 +1695,7 @@ import Vision
         bar.redactStyle = .solid
         editor.model.checkpoint()
         editor.model.annotations = [bar]
-        editor.save(close: false)
+        editor.perform(.save)
         await store.waitUntilWritten(item.id)
         if let edited = describe(try? Data(contentsOf: item.fileURL)) {
             let dark = brightness(edited.image, CGRect(x: 780, y: 490, width: 1260, height: 60))
@@ -1848,7 +1858,7 @@ import Vision
     }
 
     /// Mittlere Helligkeit (0…1) eines Ausschnitts (Pixel, Ursprung oben links).
-    private static func brightness(_ image: CGImage, _ rect: CGRect) -> CGFloat {
+    static func brightness(_ image: CGImage, _ rect: CGRect) -> CGFloat {
         let w = Int(rect.width), h = Int(rect.height)
         guard let crop = image.cropping(to: rect),
               let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,

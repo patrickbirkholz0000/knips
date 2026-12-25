@@ -57,12 +57,12 @@ import SwiftUI
 
         canvas = CanvasView(model: model)
         let actions = EditorActions(
-            save: { [weak self] in self?.save(close: false) },
-            done: { [weak self] in self?.save(close: true) },
-            copy: { [weak self] in self?.copyImage() },
-            copyText: { [weak self] in self?.copyText() },
-            pin: { [weak self] in self?.pin() },
-            reveal: { [weak self] in self?.reveal() }
+            save: { [weak self] in self?.perform(.save) },
+            done: { [weak self] in self?.perform(.done) },
+            copy: { [weak self] in self?.perform(.copy) },
+            copyText: { [weak self] in self?.perform(.copyText) },
+            pin: { [weak self] in self?.perform(.pin) },
+            reveal: { [weak self] in self?.perform(.reveal) }
         )
         let root = EditorRootView(model: model, canvas: canvas, actions: actions)
         let host = NSHostingView(rootView: root)
@@ -86,6 +86,54 @@ import SwiftUI
 
     // MARK: Aktionen
 
+    /// Aktionen, die das fertige Bild hinausgeben oder das Fenster schließen.
+    enum Action: Equatable {
+        case save, done, close, copy, copyText, pin, reveal
+
+        /// Steht neben „Suche nach sensiblen Daten …“, solange die Aktion darauf wartet.
+        var note: String {
+            switch self {
+            case .save, .reveal: "wird danach gespeichert"
+            case .done, .close: "wird danach gespeichert und geschlossen"
+            case .copy: "wird danach kopiert"
+            case .copyText: "Text wird danach kopiert"
+            case .pin: "wird danach angepinnt"
+            }
+        }
+    }
+
+    /// Schon angeforderte Aktionen, die auf die laufende Zensur warten.
+    private(set) var waiting: [Action] = []
+
+    /// Läuft noch eine Zensur (Auto-Zensur, Klick auf Text), kommt die Aktion erst danach an die Reihe. Sonst gingen
+    /// die gerade gesuchten Stellen unverdeckt in die Datei oder die Zwischenablage.
+    func perform(_ action: Action) {
+        canvas.commitPendingEdits()
+        guard model.isCensoring else { return run(action) }
+        guard !waiting.contains(action) else { return }
+        waiting.append(action)
+        model.busyNote = action.note
+        Task {
+            let censored = await model.waitUntilCensored()
+            waiting.removeAll { $0 == action }
+            if waiting.isEmpty { model.busyNote = nil }
+            // Auto-Zensur gescheitert: Das Bild ist noch unzensiert. Wer es so will, drückt noch einmal.
+            guard censored else { return }
+            run(action)
+        }
+    }
+
+    private func run(_ action: Action) {
+        switch action {
+        case .save: save(close: false)
+        case .done, .close: save(close: true)
+        case .copy: copyImage()
+        case .copyText: copyText()
+        case .pin: pin()
+        case .reveal: reveal()
+        }
+    }
+
     /// Speichert im Hintergrund — das Fenster reagiert (und schließt) sofort. Liegt die Aufnahme noch in der
     /// Zwischenablage, kommt dort die neue (zensierte) Fassung hinein.
     @discardableResult
@@ -101,7 +149,7 @@ import SwiftUI
         return promise
     }
 
-    func save(close: Bool) {
+    private func save(close: Bool) {
         canvas.commitPendingEdits()
         let wasDirty = model.dirty
         if wasDirty { persist() }
@@ -112,7 +160,7 @@ import SwiftUI
         }
     }
 
-    func copyImage() {
+    private func copyImage() {
         canvas.commitPendingEdits()
         let output = persist()
         Clipboard.copy(output, fileURL: item.fileURL, item: item.id)
@@ -120,7 +168,7 @@ import SwiftUI
         model.showToast("In die Zwischenablage kopiert")
     }
 
-    func copyText() {
+    private func copyText() {
         canvas.commitPendingEdits()
         Telemetry.count(.copyText)
         Task {
@@ -135,7 +183,7 @@ import SwiftUI
         }
     }
 
-    func pin() {
+    private func pin() {
         canvas.commitPendingEdits()
         let full = model.fullResolutionPromise()
         let scale = model.scale
@@ -144,18 +192,43 @@ import SwiftUI
         }
     }
 
-    func reveal() {
+    private func reveal() {
         save(close: false)
         NSWorkspace.shared.activateFileViewerSelecting([item.fileURL])
     }
 
-    @objc func copy(_ sender: Any?) { copyImage() }
-    @objc func saveDocument(_ sender: Any?) { save(close: false) }
+    @objc func copy(_ sender: Any?) { perform(.copy) }
+    @objc func saveDocument(_ sender: Any?) { perform(.save) }
+
+    // MARK: Beenden der App
+
+    #if KNIPS_DEV
+    /// Nur Selbsttest: gilt als offen, ohne auf dem Bildschirm zu erscheinen.
+    static func debugOpen(_ editor: EditorWindowController) { open[editor.item.id] = editor }
+    #endif
+
+    /// Offene Editoren mit Änderungen, die noch nicht in der Datei stehen.
+    static var hasUnsavedChanges: Bool { open.values.contains(where: \.isUnsaved) }
+    private var isUnsaved: Bool { model.dirty || model.isCensoring || canvas.isEditingText }
+
+    /// Beenden, Abmelden, „Neu starten und aktualisieren“: speichern wie beim Schließen des Fensters. Sonst bliebe im
+    /// Ablageordner die Fassung ohne die gerade gesetzte Zensur.
+    static func saveAllForQuit() async {
+        for editor in Array(open.values) {
+            editor.canvas.commitPendingEdits()
+            await editor.model.waitUntilCensored()
+            if editor.model.dirty { editor.persist() }
+        }
+    }
 
     // MARK: NSWindowDelegate
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         canvas.commitPendingEdits()
+        if model.isCensoring {
+            perform(.close)
+            return false
+        }
         if model.dirty { persist() }
         return true
     }
@@ -199,9 +272,9 @@ struct EditorRootView: View {
             ZStack(alignment: .bottom) {
                 CanvasHost(canvas: canvas)
                 if let busy = model.busy {
-                    EditorHUD(text: busy, spinning: true).padding(.bottom, 18)
+                    EditorHUD(text: [busy, model.busyNote].compactMap { $0 }.joined(separator: " · "), spinning: true).padding(.bottom, 18)
                 } else if let toast = model.toast {
-                    EditorHUD(text: toast, symbol: "checkmark.circle.fill")
+                    EditorHUD(text: toast, symbol: model.toastSymbol)
                         .padding(.bottom, 18)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }

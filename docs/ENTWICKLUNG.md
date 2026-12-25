@@ -28,6 +28,8 @@ und den Defaults).
 **Signatur:** `build.sh` nimmt die jüngste gültige „Apple Development“-Identität (dafür muss Apples
 Zwischenzertifikat WWDR G3 im Schlüsselbund liegen). Damit bleibt die Freigabe „Bildschirm- &
 Systemaudioaufnahme“ über Updates hinweg erhalten. Ad hoc signiert müsste sie nach jedem Build neu erteilt werden.
+Ad hoc (ohne Zertifikat, auch in der CI) lässt `build.sh` die Hardened Runtime weg: Sie verlangt, dass App und
+eingebettete Frameworks dieselbe Team-ID tragen, sonst lädt macOS `Sparkle.framework` nicht und Knips startet nicht.
 
 **libimagequant** (Farbreduktion der Ausgabe „Automatisch“, GPL v3 oder neuer): Fassung 2.18.0 liegt unverändert in
 `Sources/CImageQuant` (eigenes Ziel in `Package.swift`, statisch eingebunden; Quelle und Prüfsumme in der dortigen
@@ -41,6 +43,9 @@ ohne die Entitlements von Knips), dann die App. Das Universal-Framework kommt fe
 `swift build` allein ergibt ein Programm, das nur im Bundle startet.
 
 ## Prüfen ohne den Bildschirm zu übernehmen
+
+`scripts/selftest.sh [<test> …]` startet alle Tests ohne Fenster gleichzeitig (4 auf einmal, etwa 10 s; `JOBS`,
+`KNIPS_OUT`, `KNIPS_ARCH=x86_64`, `KNIPS_BIN`), jeder mit eigener Einstellungs-Domäne (`KNIPS_TEST_DOMAIN`). Einzeln:
 
 `build/Knips.app/Contents/MacOS/Knips --selftest <test> <ordner>` (läuft isoliert in `<ordner>/sandbox`; Einstellungen in der
 Domäne `de.birkgroup.knips.sandbox` (`UserDefaults.knips`), die jeder Test zu Beginn leert — die echte Domäne
@@ -61,6 +66,7 @@ Domäne `de.birkgroup.knips.sandbox` (`UserDefaults.knips`), die jeder Test zu B
 | `output` | Ausgabe 1× + PNG/JPEG, Rahmen, Speichern aus dem Editor, „Text kopieren“ ohne Zensiertes (Karte; Editor mit Zuschnitt und angeschnittenem Schlüssel), Zwischenablage nach Zensieren + „Fertig“ = zensierte Fassung, fremder Inhalt bleibt, Link-Aufnahme ohne Zwischenablage, `knips://pin` lädt keine http-Adresse (private `NSPasteboard` über `Clipboard.testPasteboard`); Ausgabe „Automatisch“: Schrift und Flächen in voller Auflösung mit Farbtabelle und 144 dpi (Abstand zum Original ≥ 40 dB), Foto → Rückfall auf Bildschirmgröße, durchsichtige Ecken bleiben, 1×-Bildschirm und JPEG unverändert, Original bleibt verlustfrei, Eintrag nach dem Rückfall nachgezogen, Speichern aus dem Editor; Pixel der Ausgabe: Retina → 1× ist genau das Mittel aus 2×2 Pixeln, deckende Bilder ohne Alphakanal (Pixel unverändert), durchsichtige Ecken bleiben bzw. werden im JPEG weiß, Retina-Ausgabe mit 144 dpi, Anpinnen aus der Zwischenablage in der gemeinten Größe; Bild-Editor: „Widerrufen“ ohne leere Schritte, verirrter Klick lässt „Wiederholen“ stehen, gehaltenes Esc |
 | `track` | Mitlaufender Zensurbalken in scrollendem Video (Texterkennung prüft jeden Zeitpunkt) |
 | `stitch` | Scroll-Screenshot: Ausschnitte → exakt das Originalbild (Pixelvergleich); nur neue Zeilen im Speicher, Obergrenze, Anhängen und Zusammensetzen gleichzeitig, Nachzügler einer beendeten Aufnahme landen nie in der nächsten |
+| `safety` | Nichts geht unzensiert hinaus, nichts geht verloren (ohne Fenster, private Zwischenablage): „Kopieren“, „Fertig“ und Schließen warten auf die laufende Auto-Zensur; Texterkennung gescheitert → Warnung, nichts kopiert; Klick auf Text und gezogene Balken, bevor der Text erkannt ist (`debugHoldText`), auch nach „Widerrufen“; Beenden mit offenem Bild- und Video-Editor (zensierte Fassung in der Datei, Abfrage beim Video, Export wird nicht abgeschnitten); Video: gescheitertes Speichern kopiert nichts, Löschen während des Speicherns, „Abbrechen“ ohne halbe Dateien, kein zweites Schreiben ohne Änderung; Auto-Zensur findet eine Adresse, die als einzige neue Zeile in stehendem Bild erscheint; Ablageordner gesperrt → Standardordner → Original in Knips, nächster Start legt es ab; Video ohne Eintrag und Aufnahme ohne Abschluss werden gerettet; H.264-Größe höchstens 4096×2304 Pixel |
 | `robust` | Ablage und Abläufe ohne Bildschirm: JPEG über 65 535 px → PNG, Ausweichordner bei nicht erreichbarer Ablage, Schreibfehler werden gemeldet, Aufräumen (Frist, `$TMPDIR/Knips`), Beenden wartet auf Schreibvorgänge; Aufnahme-Zustände mit einer Attrappe (belegt ab dem Start, Abbruch während Start/Countdown, Writer-Fehler, Beenden während der Aufnahme); zwei Auslöser kurz nacheinander für „Bildschirm“ und „Letzter Bereich“ ergeben eine Aufnahme (Standbild aus dem Speicher, `CaptureCoordinator.debugStill`) |
 | `ocr-bench` | Tempo und Trefferzahl der Texterkennung auf Testbildern im Speicher (4K/5K 2× und 1× textreich, hohe/breite Bilder, ohne Text) |
 | `menu` / `history` | Menü-Panel (auch mit Hinweis auf ein Update: `menu-update.png`, `menu-update-verfuegbar.png`) und Verlauf-Fenster (Verlauf leer und mit Video, Maus über der neuesten Karte, hell und dunkel; leerer Filter) |
@@ -70,7 +76,8 @@ Domäne `de.birkgroup.knips.sandbox` (`UserDefaults.knips`), die jeder Test zu B
 | `audiomix [lang]` | Ton ohne Bildschirm und ohne Mikrofon: sanfter Begrenzer, Mono fürs Mikrofon aus Kanal 1 und 2 (Float32, Int16, Int24, Int32, verschränkt oder nicht), `AudioFeed` (Lücken mit Stille, Überlappung abgeschnitten, Warteschlange, wenn der Writer nicht bereit ist), Mischung zu genau einer Tonspur mit Einsätzen auf 20 ms genau und Bild per Passthrough, Mikrofon ohne einen einzigen Block, Pegel, Frist beim Beenden. `lang`: 30-Minuten-Aufnahme (gibt die Dauer des Mischens aus, prüft Länge, Pegel und den Einsatz nach 1780 s); mit `KNIPS_TEST_KEEP=1` bleiben die Dateien liegen |
 | `capture` / `record 3 [ton] [mikro] [behalten]` | echte Aufnahme — gibt nur Maße/Dauer aus, speichert keine Inhalte. `ton` nimmt den Computerton auf, `mikro` das Mikrofon (nur wenn schon erlaubt, fragt nie); dann auch Zahl der Tonspuren (Fehler, wenn nicht genau eine), Pegel je 0,5 s und Spitze. `behalten` lässt Video und Zwischendatei mit getrennten Spuren (`*.spuren.mp4`) im Ordner, etwa für `ffprobe`. `capture` prüft außerdem, dass eigene Fenster nie im Standbild landen, auch wenn ScreenCaptureKit Knips noch nicht führt (Probe 6 pt Magenta unten links, angelegt vor der Abfrage, gezeigt danach; Gegenprobe ohne Ausschluss) |
 
-Aus dem Terminal gestartet erbt das Binary dessen Bildschirm-Freigabe. End-to-End mit laufender App:
+Aus dem Terminal gestartet erbt das Binary dessen Bildschirm-Freigabe. Ohne sie scheitern `live`, `settings`, `cards`, `menu`,
+`history` und `links` am ersten Fensterbild („Start des Streams … fehlgeschlagen“). End-to-End mit laufender App:
 `KNIPS_TEST_DIR=<ordner> build/Knips.app/Contents/MacOS/Knips &`, dann `open knips://debug-sample`,
 `open knips://fullscreen`, `open knips://debug-snapshot` (fotografiert nur eigene Fenster).
 **Achtung:** `knips://fullscreen` nimmt einen echten Screenshot auf (über einen Link erst nach der Rückfrage; in die
@@ -129,7 +136,17 @@ Andere Faktoren und ungerade Maße (Fensteraufnahme mit halben Punkten) gehen we
   dann Hinweis in der Leiste). Bilder, die nach „Fertig“ zurückkommen, werden verworfen (Sitzungsnummer).
 - Beenden während einer Aufnahme oder eines Schreibvorgangs (`QuitGuard`): Video bzw. Scroll-Screenshot wird
   gespeichert, offene Schreibvorgänge abgewartet, höchstens 10 s. Das Mischen der Tonspuren hat davon 6 s;
-  reicht das nicht, bleibt das Video mit getrennten Spuren.
+  reicht das nicht, bleibt das Video mit getrennten Spuren. Offene Bild-Editoren speichern dabei wie beim Schließen
+  (`EditorWindowController.saveAllForQuit`), für Videos mit ungespeicherter Zensur fragt Knips; ein Video, das gerade
+  geschrieben wird, darf länger als 10 s dauern. Schlägt das Speichern fehl, bleibt Knips offen.
+- Videos kommen in einer Reihenfolge in die Ablage, bei der ein Absturz nichts kostet: Original nach `items/<uuid>/`
+  (Umbenennung), `item.json`, dann Link oder Kopie in den Ablageordner (erst unter verstecktem Namen, dann
+  umbenannt). Geht der Ablageordner nicht, kommt es nach `~/Pictures/Knips`; geht auch das nicht, zeigt der Eintrag auf
+  das Original (`isUnplaced`), und der nächste Start versucht es noch einmal. Originale ohne lesbaren Eintrag holt der
+  Start zurück, statt sie zu löschen.
+- Der Recorder schreibt alle 5 s einen lesbaren Zwischenstand (`movieFragmentInterval`). Bleibt nach einem Absturz eine
+  `aufnahme-*.mp4` im Temp-Ordner, legt der nächste Start sie ab („Unterbrochene Aufnahme gerettet“). Nach dem Stopp
+  ist die Datei eine gewöhnliche MP4 ohne Fragmente (gemessen 25.12.2026).
 
 ## Ton in Bildschirmvideos
 
@@ -159,6 +176,23 @@ den Einstellungen unter Bildschirmaufnahme → Ton, die Leiste zeigt während de
   keine Kommandozeilen-Programme wie `say` oder `afplay`, die nach dem Start der Aufnahme loslegen. Zum Prüfen
   einen Ton im Browser abspielen.
 - Ohne Kopfhörer nimmt das Mikrofon die Lautsprecher mit; im Video ist der Ton der Gegenseite dann doppelt.
+
+## Zensur ist fertig, bevor etwas hinausgeht
+
+Auto-Zensur, ein Klick auf Text und das Anpassen gezogener Balken brauchen die Texterkennung. Solange davon etwas läuft
+(`EditorModel.isCensoring`), warten Kopieren, Fertig, Schließen, Anpinnen und „Text kopieren“
+(`EditorWindowController.perform`); neben „Suche nach sensiblen Daten …“ steht dann, was danach kommt. Scheitert die
+Texterkennung, sagt Knips das („Text nicht lesbar“), und die wartende Aktion läuft nicht von allein. Früher schloss
+„Fertig“ das Fenster sofort, und gespeichert war das Bild ohne die gesuchten Stellen.
+
+Im Video vergleicht die Auto-Zensur aufeinanderfolgende Bilder Punkt für Punkt auf 512×288 (`FrameSignature`) und liest nur
+veränderte. Der frühere Mittelwert auf 32×18 übersah eine einzelne neue Zeile (Abweichung 0,07 bei Grenze 1,5).
+Gespeichert wird der Stand beim Klick auf „Fertig“ (`frozenState`); wer währenddessen weiterarbeitet, ändert erst das
+nächste Speichern. „Abbrechen“ neben dem Fortschritt beendet Auto-Zensur, Folgen, GIF und Speichern.
+
+macOS bereitet die Texterkennung für jede neue Programmfassung einmal vor: Unter macOS 27.3 (M5 Pro) dauerte die erste
+Erkennung nach dem Installieren 27–30 s, danach 0,1–0,2 s. `TextRecognizer.prepareOnce` erledigt das 6 s nach dem Start
+mit einem kleinen Bild im Hintergrund, einmal je Build und macOS-Version (`textRecognitionPrepared`).
 
 ## Nutzungsstatistik (Opt-in)
 

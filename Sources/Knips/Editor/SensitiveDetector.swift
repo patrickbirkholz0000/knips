@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import CoreText
 import Vision
 
 /// Lokale Texterkennung (Vision) + Muster für typische Geheimnisse. Bilder und erkannter Text verlassen den Mac nie.
@@ -54,23 +55,28 @@ enum SensitiveDetector {
     /// Lange Zeichenketten aus Buchstaben UND Ziffern ohne Leerzeichen: typisch für Tokens/Hashes.
     private static let generic = try? NSRegularExpression(pattern: #"\b[A-Za-z0-9_\-]{28,}\b"#)
 
-    static func detect(in image: CGImage, kinds: Set<Kind> = Set(Kind.allCases)) async -> [Finding] {
-        await Task.detached(priority: .userInitiated) { detectSync(in: image, kinds: kinds) }.value
+    /// Wirft, wenn ein Teil des Bildes nicht gelesen werden konnte: „Nichts gefunden“ wäre dann falsch.
+    static func detect(in image: CGImage, kinds: Set<Kind> = Set(Kind.allCases)) async throws -> [Finding] {
+        try await Task.detached(priority: .userInitiated) { try detectSync(in: image, kinds: kinds) }.value
     }
 
     /// Längste Kante einer Kachel für die Texterkennung. Vision „genau“ braucht auf 4K-Screenshots im Ganzen
     /// über 30 s, auf 2048 px ~0,15 s — und erkennt Retina-Schrift dort genauso gut (gemessen 08.10.2026).
     static let ocrMaxPixel = 2048
 
-    static func detectSync(in image: CGImage, kinds: Set<Kind> = Set(Kind.allCases)) -> [Finding] {
+    static func detectSync(in image: CGImage, kinds: Set<Kind> = Set(Kind.allCases)) throws -> [Finding] {
         guard !kinds.isEmpty else { return [] }
         var findings: [Finding] = []
-        for tile in TextRecognizer.recognize(image) {
+        var failure: Error?
+        let tiles = TextRecognizer.recognize(image, failure: &failure)
+        if let failure { throw failure }
+        for tile in tiles {
             for observation in tile.observations {
                 guard let candidate = observation.topCandidates(1).first else { continue }
                 let text = candidate.string
                 for (kind, range) in matches(in: text, kinds: kinds) {
-                    guard let box = try? candidate.boundingBox(for: range)?.boundingBox else { continue }
+                    // Ohne genaue Lage die ganze Zeile: lieber zu viel verdecken als den Fund still weglassen.
+                    let box = (try? candidate.boundingBox(for: range)?.boundingBox) ?? observation.boundingBox
                     let rect = tile.pixels(box)
                     let snippet = String(text[range])
                     // Dieselbe Stelle aus einer überlappenden Nachbarkachel (oft abgeschnitten): zusammenlegen,
@@ -184,13 +190,52 @@ enum TextRecognizer {
     /// Größe wiederholt. Retina-Schrift liegt bei 0,5 um 15–23 px, 1×-Schrift um 6–9 px.
     static let smallLine: CGFloat = 12
 
-    static func recognize(_ source: CGImage) -> [Tile] {
+    #if KNIPS_DEV
+    /// Nur Selbsttest: Die Texterkennung von macOS gibt einen Fehler zurück.
+    nonisolated(unsafe) static var debugFails = false
+    #endif
+
+    struct Failure: LocalizedError {
+        let reason: String
+        var errorDescription: String? { "Die Texterkennung von macOS hat das Bild nicht gelesen (\(reason))." }
+    }
+
+    /// macOS bereitet die Texterkennung für jede neue Fassung eines Programms einmal vor: Unter macOS 27 dauerte die
+    /// erste Erkennung nach dem Installieren 27–30 s, danach 0,1–0,2 s (gemessen 25.12.2026, M5 Pro). Knips erledigt das
+    /// nach einem Update (von Knips oder macOS) einmal im Hintergrund — ein kleines Bild genügt.
+    static func prepareOnce() {
+        let info = Bundle.main.infoDictionary
+        let system = ProcessInfo.processInfo.operatingSystemVersion
+        let current = "\(info?["CFBundleVersion"] ?? "?")-\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)"
+        let key = "textRecognitionPrepared"
+        guard UserDefaults.knips.string(forKey: key) != current else { return }
+        guard let ctx = CGContext(data: nil, width: 640, height: 120, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue) else { return }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 640, height: 120))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Knips 0123456789", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 48, nil),
+        ]))
+        ctx.textPosition = CGPoint(x: 24, y: 44)
+        CTLineDraw(line, ctx)
+        guard let image = ctx.makeImage() else { return }
+        let started = Date()
+        var failure: Error?
+        _ = recognize(image, failure: &failure)
+        guard failure == nil else { return }
+        UserDefaults.knips.set(current, forKey: key)
+        Log.info(String(format: "Texterkennung vorbereitet in %.1f s", Date().timeIntervalSince(started)))
+    }
+
+    /// `failure`: Mindestens eine Kachel ließ sich nicht lesen; die übrigen kommen trotzdem.
+    static func recognize(_ source: CGImage, failure: inout Error?) -> [Tile] {
         let longest = CGFloat(max(source.width, source.height))
         let factor = max(minFactor, min(1, CGFloat(SensitiveDetector.ocrMaxPixel) / longest))
-        let tiles = run(source, factor: factor)
+        let tiles = run(source, factor: factor, failure: &failure)
         // Bildschirme in 1× (oder sehr kleine Schrift): verkleinert unlesbar → in voller Größe wiederholen.
         guard factor < 0.95, isSmall(tiles, factor: factor) else { return tiles }
-        return run(source, factor: 1)
+        failure = nil
+        return run(source, factor: 1, failure: &failure)
     }
 
     private static func isSmall(_ tiles: [Tile], factor: CGFloat) -> Bool {
@@ -199,7 +244,7 @@ enum TextRecognizer {
         return heights[heights.count / 4] < smallLine
     }
 
-    private static func run(_ source: CGImage, factor: CGFloat) -> [Tile] {
+    private static func run(_ source: CGImage, factor: CGFloat, failure: inout Error?) -> [Tile] {
         let image = factor < 0.999
             ? ImageIOHelper.downscale(source, maxPixel: Int((CGFloat(max(source.width, source.height)) * factor).rounded()))
             : source
@@ -210,13 +255,22 @@ enum TextRecognizer {
         for row in rows {
             for (c, column) in columns.enumerated() {
                 let part = CGRect(x: column.tile.lowerBound, y: row.tile.lowerBound, width: column.tile.count, height: row.tile.count)
-                guard let crop = image.cropping(to: part) else { continue }
+                guard let crop = image.cropping(to: part) else {
+                    failure = Failure(reason: "Ausschnitt")
+                    continue
+                }
                 let request = VNRecognizeTextRequest()
                 request.recognitionLevel = .accurate
                 request.usesLanguageCorrection = false
                 request.recognitionLanguages = ["de-DE", "en-US"]
-                do { try VNImageRequestHandler(cgImage: crop, options: [:]).perform([request]) } catch {
+                do {
+                    #if KNIPS_DEV
+                    if debugFails { throw CocoaError(.featureUnsupported) }
+                    #endif
+                    try VNImageRequestHandler(cgImage: crop, options: [:]).perform([request])
+                } catch {
                     Log.error("Texterkennung fehlgeschlagen: \(error.localizedDescription)")
+                    failure = Failure(reason: error.localizedDescription)
                     continue
                 }
                 let core = CGRect(x: column.core.lowerBound, y: row.core.lowerBound, width: column.core.count, height: row.core.count)
@@ -266,7 +320,8 @@ enum TextLayout {
 
     static func lines(in source: CGImage) -> [TextLine] {
         var pieces: [Piece] = []
-        for tile in TextRecognizer.recognize(source) {
+        var failure: Error?   // Lesbares genügt hier: Fehlt eine Kachel, fehlt nur ihr Text.
+        for tile in TextRecognizer.recognize(source, failure: &failure) {
             for observation in tile.observations {
                 guard let candidate = observation.topCandidates(1).first else { continue }
                 let text = candidate.string

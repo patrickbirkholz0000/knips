@@ -42,9 +42,8 @@ import SwiftUI
         let global = localRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
         let isFull = localRect.size == screen.frame.size
 
-        var pxScale = settings.recordingAtScreenSize ? 1 : screen.backingScaleFactor
-        let longest = max(localRect.width, localRect.height) * pxScale
-        if longest > 4096 { pxScale *= 4096 / longest }
+        let pxScale = Self.pixelScale(for: localRect.size, scale: settings.recordingAtScreenSize ? 1 : screen.backingScaleFactor,
+                                      hevc: settings.recordingHEVC)
         func even(_ v: CGFloat) -> CGFloat { max(2, (v / 2).rounded(.down) * 2) }
         let pixelSize = CGSize(width: even(localRect.width * pxScale), height: even(localRect.height * pxScale))
         scale = pxScale
@@ -69,6 +68,25 @@ import SwiftUI
             }
         }
         run(session, screen: screen, global: global, isFull: isFull, countdown: settings.recordingCountdown)
+    }
+
+    /// Pixel je Punkt des Videos: höchstens 4096 an der langen Kante, bei H.264 dazu höchstens 4096 × 2304 Pixel
+    /// (36 864 Blöcke zu 16 × 16, Level 5.2). Darüber (etwa 5120 × 3200) nehmen die Encoder vieler Intel-Macs nichts
+    /// mehr an und viele Geräte spielen das Video nicht ab.
+    nonisolated static func pixelScale(for size: CGSize, scale: CGFloat, hevc: Bool) -> CGFloat {
+        var s = scale
+        let longest = max(size.width, size.height) * s
+        if longest > 4096 { s *= 4096 / longest }
+        guard !hevc else { return s }
+        func blocks(_ s: CGFloat) -> CGFloat { (size.width * s / 16).rounded(.up) * (size.height * s / 16).rounded(.up) }
+        while blocks(s) > 36_864 { s *= 0.995 }
+        return s
+    }
+
+    /// Dateien der laufenden Aufnahme — beim Aufräumen des Temp-Ordners tabu, auch wenn der Bildschirm lange stillsteht.
+    var activeFiles: Set<String> {
+        guard let url = recorder?.url else { return [] }
+        return [url.lastPathComponent, ScreenRecorder.tracksURL(for: url).lastPathComponent]
     }
 
     /// Countdown → Start → Aufnahme. `showsWindows: false` nur im Selbsttest (Attrappe ohne Bildschirm).

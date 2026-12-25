@@ -18,16 +18,38 @@ import Combine
     @Published var selectedID: UUID?
     @Published var style: RedactStyle
     @Published var dirty = false
-    @Published var busy: String?
-    @Published var progress: Double?
+    /// Was gerade läuft — immer nur eines.
+    enum Job: Equatable {
+        case follow, detect, save, gif
+
+        var title: String {
+            switch self {
+            case .follow: "Balken folgt dem Inhalt …"
+            case .detect: "Suche sensible Daten im Video …"
+            case .save: "Video wird gespeichert …"
+            case .gif: "GIF wird erstellt …"
+            }
+        }
+    }
+
+    @Published private(set) var job: Job?
+    @Published private(set) var progress: Double?
+    /// Was danach noch kommt, z. B. „wird danach gespeichert“.
+    @Published var busyNote: String?
+    var busy: String? { job?.title }
+    /// Schreibt gerade eine Datei. Fenster und App warten damit aufs Schließen.
+    var isExporting: Bool { job == .save || job == .gif }
     @Published var toast: String?
+    @Published private(set) var toastSymbol = "checkmark.circle.fill"
     @Published var thumbnails: [CGImage] = []
     @Published private(set) var canUndo = false
 
     private var timeObserver: Any?
     private var undoStack: [(redactions: [VideoRedaction], trimStart: Double, trimEnd: Double)] = []
     private var toastWork: DispatchWorkItem?
+    /// Auto-Zensur, „Folgen“, GIF oder Speichern — immer nur eines, abbrechbar über `cancelWork`.
     private var work: Task<Void, Never>?
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(item: CaptureItem, asset: AVURLAsset, duration: Double, videoSize: CGSize, document: VideoDocument) {
         self.item = item
@@ -63,6 +85,32 @@ import Combine
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
     }
+
+    // MARK: Laufender Vorgang
+
+    private func begin(_ job: Job) {
+        self.job = job
+        progress = 0
+    }
+
+    private func end() {
+        job = nil
+        progress = nil
+        work = nil
+        idleWaiters.forEach { $0.resume() }
+        idleWaiters.removeAll()
+    }
+
+    /// Der Fortschritt kommt aus dem Hintergrund und kann nach dem Ende noch eintreffen — dann zählt er nicht mehr.
+    private func report(_ p: Double) { if job != nil { progress = p } }
+
+    /// Wartet, bis Auto-Zensur, „Folgen“, GIF oder Speichern fertig oder abgebrochen ist.
+    func waitUntilIdle() async {
+        while job != nil { await withCheckedContinuation { idleWaiters.append($0) } }
+    }
+
+    /// „Abbrechen“ neben dem Fortschritt. Es bleibt, wie es vorher war.
+    func cancelWork() { work?.cancel() }
 
     static func load(_ item: CaptureItem) async throws -> VideoEditorModel {
         let url = CaptureStore.shared.originalURL(for: item)
@@ -194,26 +242,29 @@ import Combine
 
     /// Ausgewählter Balken folgt dem Inhalt (z. B. beim Scrollen) — ab der aktuellen Position vor und zurück.
     func followSelected() {
-        guard busy == nil, let sel = selected else { return }
-        busy = "Balken folgt dem Inhalt …"
-        progress = 0
+        guard job == nil, let sel = selected else { return }
+        begin(.follow)
         let t0 = max(sel.start, min(currentTime, sel.end))
         let rect = sel.rect(at: t0)
         let asset = asset, size = videoSize, id = sel.id
         work = Task {
+            defer { end() }
             do {
                 let points = try await VideoRedactor.track(asset: asset, rect: rect, at: t0, start: sel.start, end: sel.end,
-                                                           videoSize: size) { p in Task { @MainActor in self.progress = p } }
-                busy = nil
-                progress = nil
+                                                           videoSize: size) { p in Task { @MainActor in self.report(p) } }
+                try Task.checkCancellation()
                 checkpoint()
                 updateRedaction(id) { $0.rect = rect; $0.track = points }
                 showToast("Balken folgt dem Inhalt (\(points.count) Positionen)")
             } catch {
-                busy = nil
-                progress = nil
+                failed(error, "Balken konnte dem Inhalt nicht folgen")
             }
         }
+    }
+
+    /// Abgebrochen heißt nur: nichts geändert. Alles andere sagt Knips, statt still nichts zu tun.
+    private func failed(_ error: Error, _ title: String) {
+        if error is CancellationError || Task.isCancelled { showToast("Abgebrochen", symbol: "xmark.circle.fill") } else { Alerts.error(title, error) }
     }
 
     func unfollowSelected() {
@@ -229,63 +280,78 @@ import Combine
     // MARK: Auto-Zensur
 
     func autoRedact() {
-        guard busy == nil else { return }
+        guard job == nil else { return }
         Telemetry.count(.censorAuto)
-        busy = "Suche sensible Daten im Video …"
-        progress = 0
+        begin(.detect)
         let asset = asset, range = trimRange, style = style
         let kinds = AppSettings.shared.autoRedactKinds
         work = Task {
+            defer { end() }
             do {
                 let found = try await VideoRedactor.detect(asset: asset, range: range, step: 0.5, style: style, kinds: kinds) { p in
-                    Task { @MainActor in self.progress = p }
+                    Task { @MainActor in self.report(p) }
                 }
-                busy = nil
-                progress = nil
+                try Task.checkCancellation()
                 guard !found.isEmpty else { showToast("Nichts Sensibles gefunden"); return }
                 checkpoint()
                 redactions.append(contentsOf: found)
                 refreshFrame()
                 showToast("\(found.count) Fundstelle\(found.count == 1 ? "" : "n") zensiert — bitte kurz prüfen")
             } catch {
-                busy = nil
-                progress = nil
+                failed(error, "Auto-Zensur fehlgeschlagen")
             }
         }
     }
 
     // MARK: Speichern / Export
 
+    private func frozenState() -> RedactionState {
+        let frozen = RedactionState(scale: CGFloat(max(1, item.scale)))
+        frozen.set(redactions)
+        return frozen
+    }
+
     func save() async -> Bool {
         // Schon ein Vorgang unterwegs (⌘S zweimal, Taste gehalten): kein zweiter Export auf dieselbe Datei.
-        guard busy == nil else { return false }
-        busy = "Video wird gespeichert …"
-        progress = 0
-        defer { busy = nil; progress = nil }
-        do {
-            var exported: URL?
-            if hasEdits {
-                let tmp = Paths.temp.appendingPathComponent("export-\(UUID().uuidString).mp4")
-                try await VideoRedactor.exportMP4(asset: asset, state: state, range: trimRange, to: tmp) { p in
-                    Task { @MainActor in self.progress = p }
-                }
-                exported = tmp
+        guard job == nil else { return false }
+        begin(.save)
+        // Stand von jetzt: Wer während des Speicherns weiter zensiert oder etwas löscht, ändert damit nicht mehr das
+        // Video, das gerade geschrieben wird (die Vorschau liest `state` laufend).
+        let written = document, range = trimRange, edits = hasEdits, frozen = frozenState()
+        var saved = false
+        let task = Task {
+            let tmp = Paths.temp.appendingPathComponent("export-\(UUID().uuidString).mp4")
+            defer {
+                try? FileManager.default.removeItem(at: tmp)   // nach dem Speichern verschoben, sonst ein Rest
+                end()
             }
-            item = try await CaptureStore.shared.saveVideo(exported: exported, document: document, for: item)
-            if exported != nil { Telemetry.count(.exportMP4) }
-            dirty = false
-            showToast("Gespeichert")
-            return true
-        } catch {
-            Alerts.error("Speichern fehlgeschlagen", error)
-            return false
+            do {
+                var exported: URL?
+                if edits {
+                    try await VideoRedactor.exportMP4(asset: asset, state: frozen, range: range, to: tmp) { p in
+                        Task { @MainActor in self.report(p) }
+                    }
+                    exported = tmp
+                }
+                try Task.checkCancellation()
+                item = try await CaptureStore.shared.saveVideo(exported: exported, document: written, for: item)
+                if exported != nil { Telemetry.count(.exportMP4) }
+                // Nur was in der Datei steht, gilt als gespeichert.
+                dirty = document != written
+                saved = true
+                showToast("Gespeichert")
+            } catch {
+                failed(error, "Speichern fehlgeschlagen")
+            }
         }
+        work = task
+        await task.value
+        return saved
     }
 
     func exportGIF() {
-        guard busy == nil else { return }
-        busy = "GIF wird erstellt …"
-        progress = 0
+        guard job == nil else { return }
+        begin(.gif)
         let settings = AppSettings.shared
         let base = item.fileURL.deletingPathExtension()
         var url = base.appendingPathExtension("gif")
@@ -295,28 +361,27 @@ import Combine
             n += 1
         }
         let target = url
-        let asset = asset, range = trimRange
+        let asset = asset, range = trimRange, frozen = frozenState()
         work = Task {
+            defer { end() }
             do {
-                let size = try await VideoRedactor.exportGIF(asset: asset, state: state, range: range, fps: settings.gifFPS,
+                let size = try await VideoRedactor.exportGIF(asset: asset, state: frozen, range: range, fps: settings.gifFPS,
                                                              width: min(settings.gifWidth, Int(videoSize.width)), to: target) { p in
-                    Task { @MainActor in self.progress = p }
+                    Task { @MainActor in self.report(p) }
                 }
-                busy = nil
-                progress = nil
                 let gif = CaptureStore.shared.addGIF(at: target, size: size, duration: range.duration.seconds)
                 Telemetry.count(.exportGIF)
                 QuickAccessController.shared.show(gif, on: NSScreen.withMouse)
                 showToast("GIF gespeichert")
             } catch {
-                busy = nil
-                progress = nil
-                if !(error is CancellationError) { Alerts.error("GIF-Export fehlgeschlagen", error) }
+                try? FileManager.default.removeItem(at: target)
+                failed(error, "GIF-Export fehlgeschlagen")
             }
         }
     }
 
-    func showToast(_ text: String) {
+    func showToast(_ text: String, symbol: String = "checkmark.circle.fill") {
+        toastSymbol = symbol
         toast = text
         toastWork?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.toast = nil }

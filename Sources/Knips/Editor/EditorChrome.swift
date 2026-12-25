@@ -340,21 +340,35 @@ struct EditorHUD: View {
     var spinning = false
     /// Fortschritt 0…1 als schmaler Balken (Video-Export).
     var progress: Double?
+    /// „Abbrechen“ neben dem Fortschritt (Video: Auto-Zensur, Folgen, Speichern, GIF).
+    var cancel: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 9) {
             if let progress {
-                ProgressView(value: progress)
-                    .progressViewStyle(.linear)
-                    .tint(Color.brand(Brand.Dark.accent))
-                    .frame(width: 110)
+                Capsule().fill(Color.brand(Brand.Dark.hover))
+                    .frame(width: 110, height: 5)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(Color.brand(Brand.Dark.accent)).frame(width: max(5, 110 * progress.clamped(to: 0...1)), height: 5)
+                    }
+                    .accessibilityElement()
+                    .accessibilityLabel("Fortschritt")
+                    .accessibilityValue("\(Int(progress.clamped(to: 0...1) * 100)) Prozent")
             } else if spinning {
                 ProgressView().controlSize(.small)
             }
             if let symbol {
-                Image(systemName: symbol).foregroundStyle(Color.brand(Brand.success.resolved(dark: true)))
+                Image(systemName: symbol).foregroundStyle(Color.brand(HUDView.tint(for: symbol)))
             }
             Text(text).font(Brand.font(13, .medium)).fixedSize()
+            if let cancel {
+                Button("Abbrechen", action: cancel)
+                    .buttonStyle(.plain)
+                    .font(Brand.font(12.5, .medium))
+                    .foregroundStyle(Color.brand(Brand.Dark.accent))
+                    .padding(.leading, 4)
+                    .contentShape(Rectangle())
+            }
         }
         .padding(.horizontal, 15)
         .frame(height: 36)

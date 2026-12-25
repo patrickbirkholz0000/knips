@@ -84,7 +84,7 @@ extension SelfTest {
         var missing: [String] = []
         for c in largeComposites() {
             let t = CFAbsoluteTimeGetCurrent()
-            let findings = SensitiveDetector.detectSync(in: c.image)
+            let findings = try SensitiveDetector.detectSync(in: c.image)
             let detectTime = CFAbsoluteTimeGetCurrent() - t
             let t2 = CFAbsoluteTimeGetCurrent()
             let lines = TextLayout.lines(in: c.image)
@@ -169,13 +169,13 @@ extension SelfTest {
                                  start: .zero, end: CGPoint(x: 3840, y: 2160), options: [])
         cases.append(("4K ohne Text (Verlauf)", photo.makeImage()!, 0))
         cases.append(("Testfenster 1400×880", sampleImage(), 1))
-        _ = SensitiveDetector.detectSync(in: sampleImage())   // Vision laden
+        _ = try SensitiveDetector.detectSync(in: sampleImage())   // Vision laden
         for (name, image, expected) in cases {
             var times: [Double] = []
             var emails = 0
             for _ in 0..<3 {
                 let t = CFAbsoluteTimeGetCurrent()
-                emails = SensitiveDetector.detectSync(in: image, kinds: [.email]).count
+                emails = try SensitiveDetector.detectSync(in: image, kinds: [.email]).count
                 times.append(CFAbsoluteTimeGetCurrent() - t)
             }
             times.sort()
@@ -389,7 +389,7 @@ extension SelfTest {
             let written = fm.fileExists(atPath: pending.fileURL.path) && fm.fileExists(atPath: store.originalURL(for: pending).path)
             if !wasPending || store.hasPendingWrites || !written { problems.append("Beenden wartet nicht auf Schreibvorgänge") }
             var calls = 0
-            QuitGuard.finish(timeout: 0.3) { calls += 1 }
+            QuitGuard.finish(timeout: 0.3) { _ in calls += 1 }
             try await Task.sleep(nanoseconds: 600_000_000)
             if calls != 1 { problems.append("Beenden meldet \(calls)× statt einmal") }
             print("  Beenden: Schreibvorgang lief: \(wasPending), danach geschrieben: \(written), Rückmeldung genau einmal: \(calls == 1)")

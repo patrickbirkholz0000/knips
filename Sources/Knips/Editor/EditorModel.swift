@@ -95,8 +95,13 @@ enum EditorTool: String, CaseIterable, Identifiable {
     @Published var filled = false
     @Published var selectedID: UUID?
     @Published var dirty = false
-    @Published var busy: String?
+    /// Was gerade läuft (Auto-Zensur, Klick auf noch nicht erkannten Text). Kopieren, Speichern und Schließen warten
+    /// darauf (`waitUntilCensored`), sonst ginge das Bild ohne die Zensur hinaus.
+    @Published private(set) var busy: String?
+    /// Was danach noch kommt, wenn schon „Fertig“ oder „Kopieren“ gedrückt ist, z. B. „wird danach kopiert“.
+    @Published var busyNote: String?
     @Published var toast: String?
+    @Published private(set) var toastSymbol = "checkmark.circle.fill"
     @Published private(set) var canUndo = false
     /// Zoom in Ansichtspunkten pro Bildpixel; nil = einpassen.
     @Published var zoom: CGFloat?
@@ -108,6 +113,12 @@ enum EditorTool: String, CaseIterable, Identifiable {
     private(set) var textLines: [TextLine] = []
     private(set) var textReady = false
     private var textWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Balken, die gezogen wurden, bevor der Text erkannt war — sie werden danach noch an die Wörter angepasst.
+    private var lateSnaps: [UUID: CGRect] = [:]
+    private var jobs: [(id: UUID, text: String)] = []
+    /// Wie oft die Auto-Zensur nicht zu Ende kam (Texterkennung gescheitert).
+    private var failures = 0
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     @Published private(set) var canRedo = false
 
     private struct Snapshot: Equatable { var annotations: [Annotation]; var crop: CGRect?; var frame: FrameStyle? }
@@ -144,15 +155,118 @@ enum EditorTool: String, CaseIterable, Identifiable {
     }
 
     private func didRecognize(_ lines: [TextLine]) {
+        #if KNIPS_DEV
+        if debugHoldsText { debugHeldLines = lines; return }
+        #endif
         textLines = lines
         textReady = true
+        snapLateBars()
         textWaiters.forEach { $0.resume() }
         textWaiters.removeAll()
     }
 
+    #if KNIPS_DEV
+    /// Nur Selbsttest: Texterkennung zurückhalten, wie auf einem langsamen Rechner.
+    private var debugHoldsText = false
+    private var debugHeldLines: [TextLine]?
+
+    func debugHoldText() {
+        debugHoldsText = true
+        if textReady { debugHeldLines = textLines; textLines = []; textReady = false }
+    }
+
+    func debugReleaseText() async {
+        while debugHoldsText, debugHeldLines == nil { try? await Task.sleep(nanoseconds: 20_000_000) }
+        debugHoldsText = false
+        if let lines = debugHeldLines { didRecognize(lines) }
+    }
+    #endif
+
     func waitForText() async {
         if textReady { return }
         await withCheckedContinuation { textWaiters.append($0) }
+    }
+
+    // MARK: Laufende Zensur
+
+    private func begin(_ text: String) -> UUID {
+        let id = UUID()
+        jobs.append((id, text))
+        busy = text
+        return id
+    }
+
+    private func end(_ id: UUID) {
+        jobs.removeAll { $0.id == id }
+        busy = jobs.last?.text
+        guard jobs.isEmpty else { return }
+        idleWaiters.forEach { $0.resume() }
+        idleWaiters.removeAll()
+    }
+
+    /// Fehlt noch Zensur, die schon angestoßen ist? Dann ist das Bild nicht fertig.
+    var isCensoring: Bool { !jobs.isEmpty || (!textReady && !lateSnaps.isEmpty) }
+
+    /// Wartet, bis angestoßene Zensur im Bild ist: Auto-Zensur, Klicks auf Text, das Anpassen gezogener Balken.
+    /// `false`, wenn die Auto-Zensur dabei gescheitert ist — das Bild ist dann noch unzensiert.
+    @discardableResult
+    func waitUntilCensored() async -> Bool {
+        let before = failures
+        while isCensoring {
+            if jobs.isEmpty {
+                let job = begin("Text wird erkannt …")
+                await waitForText()
+                end(job)
+            } else {
+                await withCheckedContinuation { idleWaiters.append($0) }
+            }
+        }
+        return failures == before
+    }
+
+    /// Ein Balken wurde gezogen, bevor der Text erkannt war: danach an die Wörter anpassen, wie sonst beim Ziehen.
+    func snapWhenRecognized(_ id: UUID) {
+        guard !textReady, let a = annotations.first(where: { $0.id == id }), a.kind == .redact else { return }
+        lateSnaps[id] = a.rect
+    }
+
+    private func snapLateBars() {
+        for (id, drawn) in lateSnaps {
+            // Seitdem verschoben, vergrößert oder gelöscht: So bleibt es.
+            guard annotations.contains(where: { $0.id == id && $0.rect == drawn }) else { continue }
+            let r = snappedRedaction(drawn)
+            guard r != drawn else { continue }
+            func snap(_ list: inout [Annotation]) {
+                guard let i = list.firstIndex(where: { $0.id == id && $0.rect == drawn }) else { return }
+                list[i].start = r.origin
+                list[i].end = CGPoint(x: r.maxX, y: r.maxY)
+            }
+            // Auch in den Schritten von „Widerrufen“: ⌘Z holte sonst den knapperen Balken zurück.
+            snap(&annotations)
+            for i in undoStack.indices { snap(&undoStack[i].annotations) }
+            for i in redoStack.indices { snap(&redoStack[i].annotations) }
+            dirty = true
+        }
+        lateSnaps.removeAll()
+    }
+
+    /// Klick auf Text, bevor er erkannt ist: Balken über Zeile bzw. Wort, sobald feststeht, was dort steht.
+    func censorTextWhenRecognized(at p: CGPoint, word: Bool) {
+        let job = begin("Text wird erkannt …")
+        Task {
+            await waitForText()
+            defer { end(job) }
+            guard let target = textTarget(at: p, word: word) else {
+                showToast("Hier steht kein Text")
+                return
+            }
+            checkpoint()
+            var a = makeAnnotation(kind: .redact, at: target.origin)
+            a.end = CGPoint(x: target.maxX, y: target.maxY)
+            annotations.append(a)
+            selectedID = a.id
+            Telemetry.count(.censorSmart)
+        }
     }
 
     /// Wortgenaue Zensur: Jedes Wort, das der Balken in der Höhe deutlich trifft, wird ganz bedeckt —
@@ -363,14 +477,21 @@ enum EditorTool: String, CaseIterable, Identifiable {
     func autoRedact() {
         guard busy == nil else { return }
         Telemetry.count(.censorAuto)
-        busy = "Suche nach sensiblen Daten …"
+        let job = begin("Suche nach sensiblen Daten …")
         let image = base
         let style = redactStyle
         let scale = scale
         let kinds = AppSettings.shared.autoRedactKinds
         Task {
-            let findings = await SensitiveDetector.detect(in: image, kinds: kinds)
-            busy = nil
+            let result = await Task { try await SensitiveDetector.detect(in: image, kinds: kinds) }.result
+            // Erst wenn die Balken im Bild sind: Darauf warten Kopieren, Speichern und Schließen.
+            defer { end(job) }
+            guard case .success(let findings) = result else {
+                // „Nichts Sensibles gefunden“ wäre hier falsch und gefährlich.
+                failures += 1
+                showToast("Text nicht lesbar — bitte von Hand zensieren", symbol: "exclamationmark.triangle.fill")
+                return
+            }
             let existing = annotations.filter { $0.kind == .redact }.map(\.rect)
             let fresh = findings.filter { f in !existing.contains { $0.intersection(f.rect).area > f.rect.area * 0.6 } }
             guard !fresh.isEmpty else {
@@ -390,7 +511,8 @@ enum EditorTool: String, CaseIterable, Identifiable {
         }
     }
 
-    func showToast(_ text: String) {
+    func showToast(_ text: String, symbol: String = "checkmark.circle.fill") {
+        toastSymbol = symbol
         toast = text
         toastWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.toast = nil }

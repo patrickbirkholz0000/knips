@@ -46,7 +46,19 @@ extension SelfTest {
                 HUDView(text: "Text kopiert · 3 Zeilen", symbol: "text.viewfinder")
                 HUDView(text: "Aufnahme verworfen", symbol: "trash.fill")
                 HUDView(text: "Ablageordner nicht erreichbar – gespeichert in „Bilder/Knips“", symbol: "exclamationmark.triangle.fill")
+                HUDView(text: "Unterbrochene Aufnahme gerettet", symbol: "lifepreserver.fill")
             }
+        }
+
+        // Hinweise in den Editoren: Fortschritt mit „Abbrechen“, wartende Aktion, Ergebnis.
+        try chromeShot("chrome-editor-hinweise", out, backdrop) {
+            VStack(alignment: .leading, spacing: 12) {
+                EditorHUD(text: "Suche nach sensiblen Daten … · wird danach gespeichert und geschlossen", symbol: "hourglass")
+                EditorHUD(text: "Video wird gespeichert … · Fenster schließt danach", progress: 0.42, cancel: {})
+                EditorHUD(text: "3 Stellen zensiert · E-Mail, IBAN", symbol: "checkmark.circle.fill")
+                EditorHUD(text: "Text nicht lesbar — bitte von Hand zensieren", symbol: "exclamationmark.triangle.fill")
+            }
+            .padding(14)
         }
 
         // Angepinntes Bild mit Steuerung (wie beim Darüberfahren).

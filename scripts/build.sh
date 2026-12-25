@@ -1,5 +1,5 @@
 #!/bin/bash
-# Baut build/Knips.app (Release) und signiert es — immer mit Hardened Runtime und Resources/Knips.entitlements.
+# Baut build/Knips.app (Release) und signiert es mit Resources/Knips.entitlements — mit Hardened Runtime, außer ad hoc.
 #
 # Signatur-Identität (es wird immer per SHA-1 signiert, Namen sind nicht eindeutig):
 #   1. KNIPS_SIGN_IDENTITY (SHA-1 oder exakter Name aus `security find-identity -v -p codesigning`,
@@ -7,7 +7,8 @@
 #   2. RELEASE=1 (Weitergabe, package.sh): die erste gültige „Developer ID Application“-Identität
 #   3. sonst wie bisher die letzte „Apple Development“-Identität der Liste. Eigene Builds (install.sh)
 #      bleiben damit bei derselben Identität, die Bildschirmaufnahme-Freigabe der installierten App bleibt.
-#   4. sonst ad hoc (Freigabe muss nach jedem Build neu erteilt werden)
+#   4. sonst ad hoc (Freigabe muss nach jedem Build neu erteilt werden). Ohne Hardened Runtime: Die lässt nur
+#      Bibliotheken mit derselben Team-ID zu, ad hoc hat keine — die App startete dann wegen Sparkle.framework nicht.
 # Developer ID wird mit sicherem Zeitstempel signiert (braucht Netz), Apple Development ohne (schnell,
 # offline). KNIPS_TIMESTAMP=1 bzw. =0 erzwingt bzw. unterdrückt ihn.
 #
@@ -63,9 +64,13 @@ else
   TIMESTAMP=${KNIPS_TIMESTAMP:-$TIMESTAMP}
   if [[ "$TIMESTAMP" == "1" ]]; then TS=--timestamp; else TS=--timestamp=none; fi
 fi
-SIGN=(--force --options runtime --entitlements "$ENTITLEMENTS" --identifier "$BUNDLE_ID" "$TS")
+SIGN=(--force --entitlements "$ENTITLEMENTS" --identifier "$BUNDLE_ID" "$TS")
 # Verschachtelter Code (Sparkle) behält seine eigenen Kennungen und bekommt keine Entitlements von Knips.
-SIGN_NESTED=(--force --options runtime "$TS")
+SIGN_NESTED=(--force "$TS")
+if [[ "$IDENTITY" != "-" ]]; then
+  SIGN+=(--options runtime)
+  SIGN_NESTED+=(--options runtime)
+fi
 
 # Eigene Builds enthalten Selbsttests und Test-Befehle (KNIPS_DEV); RELEASE=1 lässt sie weg (Weitergabe).
 SWIFT_ARGS=(-c release)

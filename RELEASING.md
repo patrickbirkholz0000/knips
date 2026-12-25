@@ -25,7 +25,8 @@ Windows-Build als `KNIPS_BUILD` mit (Nutzungsstatistik).
 | `RELEASE=1`, `scripts/package.sh`, `scripts/release.sh` | erste „Developer ID Application“ | eigene Freigabe (anderer Designated Requirement) |
 
 `KNIPS_SIGN_IDENTITY` (SHA-1 oder exakter Name) übersteuert beides. Signiert wird immer per SHA-1, mit
-Hardened Runtime, `Resources/Knips.entitlements` und Kennung `de.birkgroup.knips`. Developer ID bekommt
+Hardened Runtime (außer ad hoc, sonst lädt macOS das eingebettete Sparkle nicht), `Resources/Knips.entitlements` und
+Kennung `de.birkgroup.knips`. Developer ID bekommt
 immer einen sicheren Zeitstempel (braucht Netz), Apple Development keinen (`KNIPS_TIMESTAMP=1` erzwingt ihn).
 Das eingebettete `Sparkle.framework` (automatische Updates) signiert `build.sh` vorher mit derselben Identität,
 von innen nach außen und ohne `--deep`: `Autoupdate`, `Updater.app`, das Framework, dann die App — jeweils mit

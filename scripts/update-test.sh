@@ -69,6 +69,9 @@ if [[ -f "$TMP/zertifikat0" ]]; then
 else
   IDENTITY=-
 fi
+SIGN=(codesign --force --entitlements Resources/Knips.entitlements --identifier "$TEST_ID" --timestamp=none --sign "$IDENTITY")
+# Ad hoc ohne Hardened Runtime wie in build.sh, sonst lädt macOS das Framework nicht.
+if [[ "$IDENTITY" != "-" ]]; then SIGN+=(--options runtime); fi
 
 step "Wegwerf-Schlüssel (EdDSA) für diesen Test…"
 PUBLIC=$(swift scripts/update-signature.swift new-key "$TMP/schluessel")
@@ -82,8 +85,7 @@ make_copy() {
   plutil -replace CFBundleIdentifier -string "$TEST_ID" "$app/Contents/Info.plist"
   plutil -replace CFBundleVersion -string "$2" "$app/Contents/Info.plist"
   plutil -replace SUPublicEDKey -string "$PUBLIC" "$app/Contents/Info.plist"
-  codesign --force --options runtime --entitlements Resources/Knips.entitlements --identifier "$TEST_ID" \
-    --timestamp=none --sign "$IDENTITY" "$app" 2>/dev/null
+  "${SIGN[@]}" "$app" 2>/dev/null
   codesign --verify --deep --strict "$app"
 }
 step "Testkopien in $TMP: alt (Build $N) und neu (Build $NEW)…"

@@ -40,6 +40,9 @@ html[data-view="history"] body {
 }
 .hcard {
   position: relative;
+  /* Was außerhalb liegt, zeichnet der Browser erst, wenn es in die Nähe kommt: Der Verlauf kann Tausende Aufnahmen haben. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 208px auto 203px;
   max-width: 300px;
   overflow: hidden;
   background: var(--k-surface);

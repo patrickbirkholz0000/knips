@@ -18,8 +18,16 @@ function useThumbBoot(): Bootstrap | null {
   return boot;
 }
 
+interface Props {
+  item: CaptureItem;
+  background?: string;
+  className?: string;
+  /** Erst laden, wenn das Bild fast zu sehen ist (lange Listen). */
+  lazy?: boolean;
+}
+
 /** Vorschaubild einer Aufnahme: eingepasst (contain) auf ruhigem Grund, wie `Thumbnail` auf dem Mac. */
-export default function Thumbnail({ item, background = "rgb(26, 26, 26)", className }: { item: CaptureItem; background?: string; className?: string }) {
+export default function Thumbnail({ item, background = "rgb(26, 26, 26)", className, lazy }: Props) {
   const boot = useThumbBoot();
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [item.id, item.revision]);
@@ -36,6 +44,7 @@ export default function Thumbnail({ item, background = "rgb(26, 26, 26)", classN
   return (
     <div className={className} style={style}>
       <img
+        loading={lazy ? "lazy" : undefined}
         src={thumbUrl(boot, item)}
         alt=""
         draggable={false}

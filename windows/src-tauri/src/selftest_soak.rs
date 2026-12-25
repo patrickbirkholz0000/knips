@@ -55,34 +55,39 @@ fn repeat(check: &mut Checks, name: &str, half: usize, mut act: impl FnMut() -> 
     let first = go(half)?;
     let b = rest();
     let second = go(half)?;
-    let c = rest();
-    let per = |share: f64, noise: f64| half as f64 * share + noise;
-    let grown = |now: u32, before: u32, limit: f64| f64::from(now) - f64::from(before) > limit;
-    let mut leaks = vec![];
-    for (what, before, now, limit) in [
-        ("Handles", b.handles, c.handles, per(0.5, 6.0)),
-        ("GDI", b.gdi, c.gdi, per(0.5, 3.0)),
-        ("USER", b.user, c.user, per(0.5, 3.0)),
-        ("Threads", b.threads, c.threads, 4.0),
-        ("Prozesse", b.web_processes, c.web_processes, 1.0),
-    ] {
-        if grown(now, before, limit) {
-            leaks.push(format!("{what} +{}", now - before));
-        }
-    }
-    for (what, before, now, limit) in [("Speicher", b.memory, c.memory, per(0.5, 12.0)), ("WebView2", b.web_memory, c.web_memory, per(1.0, 40.0))] {
-        if now - before > limit {
-            leaks.push(format!("{what} +{:.0} MB", now - before));
-        }
+    let mut seen = vec![a, b, rest()];
+    let mut leaks = grown(&seen[1], &seen[2], half);
+    if !leaks.is_empty() {
+        // Viele Vorschaubilder auf einmal lassen den Vorrat an Threads (tokio) wachsen. Unbeschäftigte gehen nach zehn Sekunden
+        // von selbst, ein Leck bleibt.
+        pause(11_000);
+        seen.push(rest());
+        leaks = grown(&seen[1], &seen[3], half);
     }
     let row = |u: &Usage| {
         format!("{} Handles, {} GDI, {} USER, {} Threads, {:.0} MB, WebView2 {:.0} MB in {}", u.handles, u.gdi, u.user, u.threads, u.memory, u.web_memory, u.web_processes)
     };
     check.ok(&format!("{name}, 2 × {half}"), leaks.is_empty(), format!("{} · {:.0}, dann {:.0} ms je Runde", if leaks.is_empty() { "nichts bleibt liegen".into() } else { leaks.join(", ") }, first.as_secs_f64() * 1000.0, second.as_secs_f64() * 1000.0));
-    for u in [&a, &b, &c] {
+    for u in &seen {
         println!("       {}", row(u));
     }
     Ok(())
+}
+
+/// Was von `before` bis `now` deutlich gewachsen ist, dazwischen lief die Aktion `times`-mal.
+fn grown(before: &Usage, now: &Usage, times: usize) -> Vec<String> {
+    let per = |share: f64, noise: f64| times as f64 * share + noise;
+    let counts = [
+        ("Handles", before.handles, now.handles, per(0.5, 6.0)),
+        ("GDI", before.gdi, now.gdi, per(0.5, 3.0)),
+        ("USER", before.user, now.user, per(0.5, 3.0)),
+        ("Threads", before.threads, now.threads, 4.0),
+        ("Prozesse", before.web_processes, now.web_processes, 1.0),
+    ];
+    let sizes = [("Speicher", before.memory, now.memory, per(0.5, 12.0)), ("WebView2", before.web_memory, now.web_memory, per(1.0, 40.0))];
+    let counts = counts.into_iter().filter(|(_, b, n, limit)| f64::from(*n) - f64::from(*b) > *limit).map(|(what, b, n, _)| format!("{what} +{}", n - b));
+    let sizes = sizes.into_iter().filter(|(_, b, n, limit)| n - b > *limit).map(|(what, b, n, _)| format!("{what} +{:.0} MB", n - b));
+    counts.chain(sizes).collect()
 }
 
 /// Auswahl mit dem Kürzel öffnen, sobald sie zu sehen ist.

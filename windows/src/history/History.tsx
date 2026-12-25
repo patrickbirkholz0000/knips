@@ -93,7 +93,7 @@ function Card({ item }: { item: CaptureItem }) {
       }}
     >
       <div className="media">
-        <Thumbnail item={item} background="transparent" className="th" />
+        <Thumbnail item={item} background="transparent" className="th" lazy />
         {!image && (
           <div className="badge">
             {item.kind === "gif" ? <Images size={10} strokeWidth={2.6} /> : <Play size={9} strokeWidth={2.6} fill="currentColor" />}

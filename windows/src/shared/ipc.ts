@@ -87,12 +87,6 @@ export function thumbUrl(boot: Bootstrap, item: CaptureItem): string {
   return fileUrl(join(boot.paths.itemsDir, item.id, "thumb.png"), item.revision);
 }
 
-/** Datei im Ablageordner (gerenderte Fassung). */
-export function itemFileUrl(item: CaptureItem): string {
-  if (!inTauri) return "/mock/sample.png";
-  return fileUrl(item.filePath, item.revision);
-}
-
 export function itemTitle(item: CaptureItem): string {
   const name = item.filePath.split(/[\\/]/).pop() ?? "";
   return name.replace(/\.[^.]+$/, "");

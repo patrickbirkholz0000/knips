@@ -68,6 +68,10 @@ html[data-view="settings"] body {
   text-align: left;
   transition: color var(--k-t-fast), background var(--k-t-fast);
 }
+/* Nach innen: Die Liste scrollt und schnitte einen Rahmen außen herum links und rechts ab. */
+.st-item:focus-visible {
+  outline-offset: -2px;
+}
 .st-item:hover:not(.sel) {
   background: color-mix(in srgb, var(--k-side-raised) 55%, transparent);
   color: var(--k-side-ink);
@@ -539,4 +543,35 @@ html[data-view="settings"] body {
   font-size: 13.5px;
   line-height: 1.5;
   color: var(--k-ink-muted);
+}
+
+/* ---------------------------------------------------------------- Kontrastdesigns (siehe tokens.css) */
+
+@media (forced-colors: active) {
+  .st-side,
+  .st-steps li {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .st-item.sel {
+    forced-color-adjust: none;
+    color: HighlightText;
+  }
+  .st-keybtn.is-rec {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
+  .st-steps__n {
+    forced-color-adjust: none;
+  }
+  .st-style canvas {
+    outline: 1px solid CanvasText;
+  }
+  .st-style.sel canvas {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+  .st-about__icon {
+    border: 1px solid CanvasText;
+  }
 }

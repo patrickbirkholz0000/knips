@@ -99,6 +99,7 @@
   --k-dark-success: #4cc58e;   /* „Kopiert“, Häkchen auf dunklem Grund */
   --k-dark-button: #f4f5f7;     /* Primärknopf auf dunklem Grund: Papier */
   --k-dark-button-ink: #15161a;
+  --k-knob: #f4f5f7;            /* Daumen der Schalter, Griffe auf dem Bild */
 
   /* Schrift: Outfit (Titel halbfett, Text normal), Zahlen/Zeiten/Kürzel/Überschriften in Versalien: JetBrains Mono */
   --k-font: "Outfit", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -117,4 +118,57 @@
   --k-ease: cubic-bezier(.25, 1, .5, 1);
   --k-t-fast: .14s ease-out;
   --k-t-base: .22s ease-out;
+}
+
+/* Kontrastdesigns von Windows (Einstellungen → Barrierefreiheit): Der Browser lässt nur die Farben des Designs zu, malt jede andere
+   Fläche in der Hintergrundfarbe und lässt Schatten weg. Deshalb gelten hier gleich die Farben des Designs. Was nur an Fläche oder
+   Schatten zu erkennen war, bekommt in den Dateien der Bausteine und Ansichten eine Linie. Text auf der Auswahlfarbe braucht dort
+   `forced-color-adjust: none`, sonst legt der Browser die Hintergrundfarbe darunter. */
+@media (forced-colors: active) {
+  :root,
+  :root[data-theme] {
+    --k-canvas: Canvas;
+    --k-fill: Canvas;
+    --k-surface: Canvas;
+    --k-surface-raised: Canvas;
+    --k-line: CanvasText;
+    --k-line-strong: CanvasText;
+
+    --k-ink: CanvasText;
+    --k-ink-muted: CanvasText;
+    --k-ink-soft: CanvasText;
+
+    --k-accent: Highlight;
+    --k-accent-soft: transparent;
+    --k-on-accent: HighlightText;
+    --k-record: CanvasText;
+    --k-record-soft: transparent;
+    --k-success: CanvasText;
+    --k-success-soft: transparent;
+    --k-warn: CanvasText;
+    --k-warn-soft: transparent;
+
+    --k-button: Highlight;
+    --k-button-ink: HighlightText;
+    --k-segment-thumb: Highlight;
+
+    --k-side: Canvas;
+    --k-side-raised: Highlight;
+    --k-side-ink: CanvasText;
+    --k-side-muted: CanvasText;
+    --k-side-line: CanvasText;
+
+    --k-dark: Canvas;
+    --k-dark-raised: Canvas;
+    --k-dark-hover: Canvas;
+    --k-dark-line: CanvasText;
+    --k-dark-ink: CanvasText;
+    --k-dark-muted: CanvasText;
+    --k-dark-accent: CanvasText;
+    --k-dark-record: CanvasText;
+    --k-dark-success: CanvasText;
+    --k-dark-button: Highlight;
+    --k-dark-button-ink: HighlightText;
+    --k-knob: HighlightText;
+  }
 }

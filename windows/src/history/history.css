@@ -173,3 +173,14 @@ html[data-view="history"] body {
   gap: 6px;
   font-size: 13.5px;
 }
+
+/* Kontrastdesigns (siehe tokens.css) */
+@media (forced-colors: active) {
+  .hcard:hover {
+    outline: 2px solid Highlight;
+  }
+  .hcard .badge,
+  .hbtn {
+    border: 1px solid CanvasText;
+  }
+}

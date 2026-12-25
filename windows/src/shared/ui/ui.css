@@ -31,7 +31,7 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--k-dark-button);
+  background: var(--k-knob);
   box-shadow: 0 1px 3px color-mix(in srgb, var(--k-dark) 30%, transparent);
   transition: transform var(--k-t-base);
 }
@@ -613,5 +613,76 @@
   .k-scrim,
   .k-scrim > .k-dialog {
     animation: none;
+  }
+}
+
+/* ---------------------------------------------------------------- Kontrastdesigns (siehe tokens.css) */
+
+@media (forced-colors: active) {
+  .k-switch {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+  .k-switch::after {
+    top: 2px;
+    left: 2px;
+    background: CanvasText;
+  }
+  .k-switch[aria-checked="true"] {
+    border-color: Highlight;
+    background: Highlight;
+  }
+  .k-switch[aria-checked="true"]::after {
+    background: HighlightText;
+  }
+  .k-switch:disabled {
+    border-color: GrayText;
+  }
+  .k-switch:disabled::after {
+    background: GrayText;
+  }
+
+  .k-seg {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .k-seg button.on {
+    forced-color-adjust: none;
+    color: HighlightText;
+    box-shadow: none;
+  }
+
+  /* Das Häkchen ist sonst durchsichtig, hier wäre es immer zu sehen. */
+  .k-check input:not(:checked) + .k-check__box svg {
+    visibility: hidden;
+  }
+  .k-check input:checked + .k-check__box {
+    forced-color-adjust: none;
+  }
+
+  .k-btn--primary:not(:disabled) {
+    forced-color-adjust: none;
+  }
+  .k-btn--primary:hover:not(:disabled) {
+    opacity: 1;
+  }
+  .k-btn:disabled {
+    border-color: GrayText;
+    color: GrayText;
+  }
+  .k-row--off {
+    opacity: 1;
+  }
+  .k-row--off * {
+    border-color: GrayText !important;
+    color: GrayText !important;
+  }
+
+  .k-status--missing {
+    border: 2px solid CanvasText;
+  }
+  .k-badge {
+    forced-color-adjust: none;
+    background: Highlight;
   }
 }

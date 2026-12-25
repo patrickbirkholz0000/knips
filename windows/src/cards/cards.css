@@ -106,3 +106,10 @@
 }
 .cards-header button:hover { background: var(--k-dark-hover); }
 .cards-header.show button { opacity: 1; }
+
+/* Kontrastdesigns (siehe tokens.css): Rand und Knöpfe als Linie, „Kopieren“ in der Auswahlfarbe. */
+@media (forced-colors: active) {
+  .card::after, .card-badge, .card-pill.secondary, .card-corner, .card-flash-pill, .cards-header button { border: 1px solid CanvasText; }
+  .card-pill.primary { forced-color-adjust: none; }
+  .card-pill.primary:hover { filter: none; }
+}

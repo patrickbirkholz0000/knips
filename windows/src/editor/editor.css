@@ -153,3 +153,10 @@ html[data-view="editor"] body {
   .ed-copy-text.kc-btn, .ed-copy.kc-btn, .ed-auto.kc-btn { width: 32px; }
   .ed-actions .kc-btn--primary { padding: 0 11px; }
 }
+
+/* Kontrastdesigns (siehe tokens.css): Die Farben der Anmerkungen und die Verläufe sind Inhalt und bleiben, wie sie sind. */
+@media (forced-colors: active) {
+  .ed-swatch span, .ed-color-dot, .ed-grads button { forced-color-adjust: none; }
+  .ed-size i { background: ButtonText; }
+  .ed-size.on i { background: HighlightText; }
+}

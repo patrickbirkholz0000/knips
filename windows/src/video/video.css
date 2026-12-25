@@ -211,3 +211,13 @@ html[data-view="video"] body {
   .vid-selbar { gap: 6px; }
   .vid-selbar .kc-btn--sm { padding: 0 8px; }
 }
+
+/* Kontrastdesigns (siehe tokens.css): Griffe und Abspielkopf in der Textfarbe, der gewählte Zensurbereich in der Auswahlfarbe */
+@media (forced-colors: active) {
+  .vid-play { forced-color-adjust: none; }
+  .vid-play:hover { background: Highlight; }
+  .vid-progress, .vid-tracks { outline: 1px solid CanvasText; }
+  .vid-track-bar, .vid-track-bar:hover { background: CanvasText; }
+  .vid-track-bar.selected { background: Highlight; }
+  .vid-playhead, .vid-playhead i { outline: 1px solid Canvas; }
+}

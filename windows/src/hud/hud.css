@@ -21,3 +21,8 @@
 .hud.ok svg { color: var(--hud-success); }
 .hud.error svg { color: var(--k-dark-ink); }
 @keyframes hud-in { from { opacity: 0; transform: translateY(4px) scale(0.97); } }
+
+/* Kontrastdesigns (siehe tokens.css) */
+@media (forced-colors: active) {
+  .hud { outline: 1px solid CanvasText; outline-offset: -1px; }
+}

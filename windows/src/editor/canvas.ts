@@ -231,7 +231,7 @@ export class CanvasController {
   private ink(): Ink {
     const cs = getComputedStyle(this.host);
     const v = (name: string) => cs.getPropertyValue(name).trim();
-    return { accent: v("--k-accent"), paper: v("--k-dark-button"), dark: v("--k-dark"), darkInk: v("--k-dark-ink"), mono: v("--k-mono") };
+    return { accent: v("--k-accent"), paper: v("--k-knob"), dark: v("--k-dark"), darkInk: v("--k-dark-ink"), mono: v("--k-mono") };
   }
 
   /** Schatten-Fläche unter dem Bild (bzw. dem Rahmen) an dieselbe Stelle legen. */

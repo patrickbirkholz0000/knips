@@ -126,3 +126,11 @@
 }
 .mp-update-btn:hover { text-decoration: underline; }
 .mp-update-note { font-size: 11.5px; color: var(--k-dark-muted); }
+
+/* Kontrastdesigns (siehe tokens.css) */
+@media (forced-colors: active) {
+  .menu-tile.off { opacity: 1; color: GrayText; }
+  .mp-thumb::after { border: 1px solid CanvasText; }
+  .mp-thumb:hover::after { border: 2px solid Highlight; }
+  .mp-thumb .kind { outline: 1px solid CanvasText; }
+}

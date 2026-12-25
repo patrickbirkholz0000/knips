@@ -150,6 +150,9 @@ Einstellung `appearance` = `system` | `light` | `dark` (Standard system). macOS:
 bei `system` nach `prefers-color-scheme`; Änderung per Ereignis an alle Fenster. Immer dunkel bleiben:
 Seitenleiste, Menü-Panel, Pillen, Overlay-Elemente, Karten-Knöpfe.
 
+Mit einem Kontrastdesign von Windows gelten nur dessen Farben: jede Fläche Hintergrund mit Linie in der Textfarbe, Gewähltes und die
+Hauptaktion in der Auswahlfarbe. Farben der Anmerkungen und Verläufe bleiben, sie sind Inhalt.
+
 ## Prüfen
 
 Jede Ansicht hell und dunkel per Selbsttest fotografieren (macOS `ui`, `settings`, `menu`, `history`,

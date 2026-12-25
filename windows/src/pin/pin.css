@@ -28,3 +28,9 @@
 }
 .pin-btn:hover { background: var(--k-dark-hover); }
 .pin-btn:active { filter: brightness(0.85); }
+
+/* Kontrastdesigns (siehe tokens.css) */
+@media (forced-colors: active) {
+  .pin::after, .pin-btn { border: 1px solid CanvasText; }
+  .pin-controls { outline: 1px solid CanvasText; outline-offset: -1px; }
+}

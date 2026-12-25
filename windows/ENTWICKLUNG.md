@@ -47,6 +47,12 @@ setzt `<html data-theme>` in jedem Fenster — Fenster, die ihn beim Start lesen
 (auch Einwilligung und Link-Rückfrage). `src/shared/theme.css`: Grundschrift, Papier, Tinte, Fokusrahmen; die alten
 Namen (`--ink`, `--accent`, `--panel` …) sind nur noch Aliase auf `--k-*`.
 
+**Kontrastdesigns** (Windows: Einstellungen → Barrierefreiheit): Der Browser lässt dann nur die Farben des Designs zu, malt jede andere
+Fläche in der Hintergrundfarbe und lässt Schatten weg. Schalter, gewählte Werkzeuge und Griffe wären so nicht zu sehen. `tokens.css`
+setzt dafür alle `--k-*` auf die Farben des Designs, und jede CSS-Datei hat am Ende einen Abschnitt `@media (forced-colors: active)`: Was
+sonst nur Fläche oder Schatten ist, bekommt eine Linie, Gewähltes die Auswahlfarbe. Neue Bausteine, die so etwas nur mit einer Fläche
+zeigen, brauchen dort einen Eintrag. Prüfen: `scripts/shot.mjs … --contrast`, auch mit `--dark`.
+
 **Größe und Lage der Fenster** (`wm::open`): auf dem Bildschirm mit der Maus, höchstens 90 % seines Arbeitsbereichs, auch die
 Mindestgröße. Auf 1080p bei 175 % oder 1366 × 768 bei 125 % bleiben keine 570 Punkte in der Höhe; dort ragten die Einstellungen
 früher unten hinaus. Unter 620 Punkten Höhe rückt ihre Seitenleiste enger zusammen, damit alle Bereiche ohne Scrollen zu sehen sind.

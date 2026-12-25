@@ -14,7 +14,7 @@ interface Ink {
 }
 function readInk(el: Element): Ink {
   const cs = getComputedStyle(el);
-  return { accent: cs.getPropertyValue("--k-accent").trim(), paper: cs.getPropertyValue("--k-dark-button").trim() };
+  return { accent: cs.getPropertyValue("--k-accent").trim(), paper: cs.getPropertyValue("--k-knob").trim() };
 }
 
 type Drag =

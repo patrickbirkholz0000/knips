@@ -78,3 +78,12 @@
 @media (prefers-reduced-motion: reduce) {
   .rec-dot, .countdown .num, .countdown .ring .run { animation: none; }
 }
+
+/* Kontrastdesigns (siehe tokens.css) */
+@media (forced-colors: active) {
+  .bar, .countdown .disc { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .pill-paper { forced-color-adjust: none; }
+  .pill-paper:hover { filter: none; }
+  .round, .countdown .cancel { border: 1px solid CanvasText; }
+  .pill-ghost { border: 1px solid CanvasText; padding: 0 10px; }
+}

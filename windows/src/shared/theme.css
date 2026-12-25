@@ -93,3 +93,19 @@ html[data-view="scroll-controls"] :focus-visible {
 ::selection {
   background: var(--k-accent-soft);
 }
+
+/* Kontrastdesigns (siehe tokens.css): Fokus und Maus über einem Knopf waren teils nur ein Schatten oder eine Fläche. Was gerade
+   nicht geht, hat im Design eine eigene Farbe und wird nicht zusätzlich blass. */
+@media (forced-colors: active) {
+  button:hover:not(:disabled) {
+    outline: 1px solid Highlight;
+    outline-offset: 1px;
+  }
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+  :disabled {
+    opacity: 1 !important;
+  }
+}

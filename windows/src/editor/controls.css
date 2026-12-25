@@ -136,7 +136,7 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--k-dark-button);
+  background: var(--k-knob);
   box-shadow: var(--k-shadow);
   transition: transform var(--k-t-fast);
 }
@@ -207,3 +207,25 @@
   transform-origin: top right;
 }
 @keyframes kc-pop { from { opacity: 0; transform: translateY(-4px) scale(.985); } }
+
+/* Kontrastdesigns (siehe tokens.css): aktives Werkzeug und Gewähltes in der Auswahlfarbe, Schalter mit Rand */
+@media (forced-colors: active) {
+  .kc-tool.on,
+  .kc-seg button.on {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+  .kc-seg { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .kc-group .kc-seg { outline: none; }
+  .kc-btn--primary:not(:disabled) { forced-color-adjust: none; }
+  .kc-btn--primary:hover:not(:disabled) { background: Highlight; border-color: Highlight; }
+  .kc-tool:disabled { color: GrayText; }
+  .kc-btn:disabled { border-color: GrayText; color: GrayText; }
+  .kc-switch { border: 1px solid CanvasText; background: Canvas; }
+  .kc-switch::after { top: 2px; left: 2px; background: CanvasText; }
+  .kc-switch:checked { border-color: Highlight; background: Highlight; }
+  .kc-switch:checked::after { background: HighlightText; }
+  .kc-spin { border-color: GrayText; border-top-color: Highlight; }
+}

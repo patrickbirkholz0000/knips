@@ -124,8 +124,9 @@ import UniformTypeIdentifiers
     }
 
     func show(_ item: CaptureItem, on screen: NSScreen) {
+        // `screen` stammt vom Beginn der Aufnahme. Hat sich der Bildschirm seitdem geändert, gilt der von jetzt.
         self.screen = screen
-        let grid = Self.grid(in: screen.visibleFrame)
+        let grid = Self.grid(in: currentScreen.visibleFrame)
         model.rows = grid.rows
         model.cards.removeAll { $0.id == item.id }
         model.cards.append(item)

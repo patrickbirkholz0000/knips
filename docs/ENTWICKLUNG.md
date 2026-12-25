@@ -298,6 +298,7 @@ darauf haben Vorrang. Ausblenden nach frei wählbaren Sekunden (1–3600, `quick
 alter Schlüssel `quickAccessAutoClose` wird beim Start übernommen); unter der Maus nie.
 Ist die Spalte bis zur Bildschirmhöhe voll, stapeln sich neue Karten rechts daneben weiter (`QuickAccessController.grid`,
 `cardOrigin`; 2048×1028-pt-Bildschirm: 6 hoch, 8 Spalten). Erst wenn auch die Breite voll ist, fällt die älteste weg.
+Gerechnet wird mit dem Bildschirm, wie er jetzt ist, auch wenn die Aufnahme vor einem Wechsel der Auflösung begann.
 Zensur: Standard „Balken“, Editor startet mit dem Zensur-Werkzeug. Auto-Zensur-Knopf ist standardmäßig aus.
 Im Overlay: Leertaste = Fenstermodus, ⏎ = ganzer Bildschirm, Esc = Abbruch, ⇧ = Quadrat. Tastenwiederholungen zählen
 nicht (`handleKey(_:isRepeat:)`): Eine etwas länger gehaltene Leertaste schaltete sonst hin und zurück. Gezogen wird

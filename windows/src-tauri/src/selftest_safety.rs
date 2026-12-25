@@ -217,6 +217,7 @@ pub fn safety(_out: &Path) -> Result<()> {
     check.ok("die nächste Aufnahme zieht liegengebliebene nach", eventually(5, || chosen.join("Drei.png").is_file() && store.item(third.id).is_some_and(|i| !store.is_kept(&i))), "");
 
     crashes(&mut check, &chosen)?;
+    slow_folder(&mut check, &chosen)?;
 
     println!("Löschen, während die Datei noch ausweicht:");
     let shelf = Shelf::start();
@@ -276,6 +277,74 @@ fn memory_released(check: &mut Checks, store: &Arc<Store>) -> Result<()> {
     let free = eventually(5, || image.as_ref().is_some_and(|i| i.upgrade().is_none())) && store.memory_image(first.id).is_none();
     check.ok("Originale bleiben kurz im Speicher, danach ist er wieder frei", kept && image.is_some() && free, format!("gemerkt: {kept}, frei: {free}"));
     store.debug_remember_for(Duration::from_secs(60));
+    Ok(())
+}
+
+/// Ein Netzlaufwerk, das schläft oder gerade fehlt, antwortet erst nach vielen Sekunden. Bis 1.0.2 warteten Karte und
+/// Zwischenablage darauf.
+fn slow_folder(check: &mut Checks, chosen: &Path) -> Result<()> {
+    println!("Ablageordner antwortet erst nach Sekunden:");
+    let shelf = Shelf::start();
+    let store = &shelf.store;
+    let add = |name: &str| -> Result<(CaptureItem, f64)> {
+        let started = Instant::now();
+        let item = store.add_image(sample::sample_image(600, 400, 1.0), 1.0, None, Some(name.into()))?;
+        Ok((item, started.elapsed().as_secs_f64()))
+    };
+    shelf.folder(chosen);
+    *store.slow_folder.lock() = Duration::from_secs(3);
+
+    let started = Instant::now();
+    let (item, listed) = add("Langsam")?;
+    let ready = store.with_original(item.id).is_some_and(|i| store.original_path(&i).is_file());
+    let opened = started.elapsed().as_secs_f64();
+    check.ok("die Aufnahme ist gleich da und lässt sich bearbeiten", listed < 1.5 && ready && opened < 2.5 && item.title() == "Langsam", format!("Liste nach {listed:.2} s, Original nach {opened:.2} s"));
+    // Schon bearbeitet, bevor die Datei liegt: Sie kommt danach, und wer gleich noch einmal öffnet, bekommt den neuen Stand.
+    let (_, written) = store.save_image(black(), &censored(), &item, (600, 400), 1.0);
+    let again = store.with_original(item.id).context("Langsam")?;
+    let edited = !store.load_image_document(item.id).annotations.is_empty();
+    check.ok("vorher bearbeitet: die zensierte Fassung liegt im Ablageordner", written.wait().is_ok() && edited && file(&again) == chosen.join("Langsam.png") && is_black(&file(&again)), format!("{} {edited}", again.file_path));
+
+    let (a, b) = (add("Doppelt")?.0, add("Doppelt")?.0);
+    let both: Vec<CaptureItem> = [a.id, b.id].iter().filter_map(|id| store.settled(*id)).collect();
+    let mut found: Vec<String> = both.iter().filter(|i| file(i).is_file() && shelf.entry(i.id).is_some_and(|e| e.file_path == i.file_path)).map(CaptureItem::title).collect();
+    found.sort();
+    check.ok("zwei mit demselben Namen: keine überschreibt die andere", found == ["Doppelt", "Doppelt (2)"], format!("{found:?}"));
+
+    let item = add("Weg damit")?.0;
+    let dir = store.directory(item.id);
+    store.delete(&item);
+    check.ok("gelöscht, bevor die Datei liegt: es bleibt nichts", eventually(10, || !dir.exists()) && !chosen.join("Weg damit.png").exists(), "");
+    let (notices, errors) = shelf.said();
+    check.ok("bis hierher keine Meldung", notices.is_empty() && errors.is_empty(), format!("{notices:?} {errors:?}"));
+
+    let gone = Blocked::new(chosen)?;
+    let (item, listed) = add("Fehlt")?;
+    let item = store.settled(item.id).context("Fehlt")?;
+    let (notices, errors) = shelf.said();
+    let landed = file(&item) == paths::default_save_folder().join("Fehlt.png") && file(&item).is_file() && shelf.entry(item.id).is_some_and(|e| e.file_path == item.file_path);
+    check.ok("fehlt er dann doch: Standardordner, mit Hinweis", listed < 1.5 && landed && notices.len() == 1 && errors.is_empty(), format!("{} {notices:?}", item.file_path));
+    gone.restore()?;
+    *store.slow_folder.lock() = Duration::ZERO;
+
+    if knips_platform::IS_REAL {
+        // Ein Server, den es nicht gibt (die Adresse ist für Beispiele reserviert): Windows wartet rund 21 s auf ihn.
+        shelf.folder(Path::new(r"\\192.0.2.1\knips\Ablage"));
+        let started = Instant::now();
+        let (item, listed) = add("Netzlaufwerk")?;
+        let ready = store.with_original(item.id).is_some_and(|i| store.original_path(&i).is_file());
+        let opened = started.elapsed().as_secs_f64();
+        let item = store.settled(item.id).context("Netzlaufwerk")?;
+        let waited = started.elapsed().as_secs_f64();
+        let (notices, errors) = shelf.said();
+        let landed = file(&item) == paths::default_save_folder().join("Netzlaufwerk.png") && file(&item).is_file();
+        check.ok(
+            "Server antwortet nicht: Aufnahme gleich da, Datei danach im Standardordner",
+            listed < 1.5 && ready && opened < 2.5 && landed && notices.len() == 1 && errors.is_empty(),
+            format!("Liste nach {listed:.2} s, Original nach {opened:.2} s, Datei nach {waited:.1} s {notices:?} {errors:?}"),
+        );
+    }
+    shelf.folder(chosen);
     Ok(())
 }
 

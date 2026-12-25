@@ -3,7 +3,7 @@
 //! `video-progress` und lassen sich abbrechen.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -62,16 +62,6 @@ fn item_of(id: Id) -> Result<CaptureItem> {
     knips().store.item(id).ok_or_else(|| anyhow!("Aufnahme nicht gefunden"))
 }
 
-/// Original, sonst die Datei im Ablageordner.
-fn source_of(item: &CaptureItem) -> PathBuf {
-    let original = knips().store.original_path(item);
-    if original.exists() {
-        original
-    } else {
-        PathBuf::from(&item.file_path)
-    }
-}
-
 impl VideoJobs {
     fn begin(&self, id: Id) -> Job {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -104,7 +94,7 @@ impl VideoJobs {
 
     pub fn open(&self, id: Id) -> Result<VideoSession> {
         let item = item_of(id)?;
-        let source = source_of(&item);
+        let source = knips().editor_source(&item);
         let info = media::probe(&source)?;
         Ok(VideoSession {
             document: knips().store.load_video_document(id),
@@ -120,7 +110,7 @@ impl VideoJobs {
     /// Löschen der Aufnahme, „Originale löschen“ und der Start der App räumen den Rest weg.
     pub fn thumbnails(&self, id: Id, count: usize) -> Result<Vec<String>> {
         let item = item_of(id)?;
-        let source = source_of(&item);
+        let source = knips().store.source_path(&item);
         let duration = media::probe(&source)?.duration;
         let mut reader = FrameReader::open(&source, Some(220))?;
         let dir = paths::video_thumbs_dir();
@@ -140,7 +130,7 @@ impl VideoJobs {
 
     pub fn detect(&self, id: Id, start: f64, end: f64, style: RedactStyle, kinds: BTreeSet<SensitiveKind>) -> Result<Vec<VideoRedaction>> {
         let item = item_of(id)?;
-        let source = source_of(&item);
+        let source = knips().store.source_path(&item);
         let info = media::probe(&source)?;
         let job = self.begin(id);
         let mut reader = FrameReader::open(&source, Some(OCR_MAX_PIXEL))?;
@@ -160,7 +150,7 @@ impl VideoJobs {
 
     pub fn track(&self, id: Id, rect: Rect, t0: f64, start: f64, end: f64) -> Result<Vec<TrackPoint>> {
         let item = item_of(id)?;
-        let source = source_of(&item);
+        let source = knips().store.source_path(&item);
         let info = media::probe(&source)?;
         let job = self.begin(id);
         let mut reader = FrameReader::open(&source, Some(1280))?;
@@ -190,7 +180,7 @@ impl VideoJobs {
         if !document.has_edits() {
             return k.store.save_video(None, &document, &item);
         }
-        let source = source_of(&item);
+        let source = knips().store.source_path(&item);
         let tmp = paths::temp_dir().join(format!("export-{}.mp4", uuid::Uuid::new_v4()));
         let exported = media::export_mp4(&source, &tmp, &document, item.scale.max(1.0), &mut Self::progress(id), &job.cancel)
             .and_then(|without_sound| Ok((k.store.save_video(Some(&tmp), &document, &item)?, without_sound)));
@@ -208,7 +198,7 @@ impl VideoJobs {
     pub fn export_gif(&self, id: Id, document: VideoDocument) -> Result<CaptureItem> {
         let k = knips();
         let item = item_of(id)?;
-        let source = source_of(&item);
+        let source = knips().store.source_path(&item);
         let info = media::probe(&source)?;
         let settings = k.settings.get();
         let start = document.trim_start.unwrap_or(0.0);

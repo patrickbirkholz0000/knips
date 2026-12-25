@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use knips_core::geometry::{IRect, Rect};
 use knips_core::links::{CaptureSource, Immediate, Prompt};
-use knips_core::model::{Annotation, AnnotationKind, ImageDocument, ImageFormat, RedactStyle, SensitiveKind, VideoDocument, VideoRedaction};
+use knips_core::model::{Annotation, AnnotationKind, CaptureItem, CaptureKind, ImageDocument, ImageFormat, RedactStyle, SensitiveKind, VideoDocument, VideoRedaction};
 use knips_core::settings::{Appearance, HotkeyAction};
 use knips_core::{imageops, sensitive, textlayout, tracker, videodetect, RgbaImage};
 use knips_platform::media::{self, FrameReader};
@@ -60,12 +60,38 @@ fn start_link_result() -> Result<()> {
     Ok(())
 }
 
+/// Aufnahmen aus früheren Tagen: Einträge mit einem winzigen Original. `file`: wo die Datei der n-ten liegt.
+fn old_entries(items: &Path, count: usize, file: &dyn Fn(usize) -> String) -> Result<()> {
+    let original = imageops::encode(&RgbaImage::from_pixel(8, 8, image::Rgba([40, 40, 60, 255])), ImageFormat::Png)?;
+    for n in 0..count {
+        let item = CaptureItem {
+            id: uuid::Uuid::new_v4(),
+            kind: CaptureKind::Image,
+            created_at: chrono::Utc::now().timestamp_millis() - (n as i64 + 1) * 60_000,
+            file_path: file(n),
+            pixel_width: 8,
+            pixel_height: 8,
+            scale: 1.0,
+            duration: None,
+            revision: 1,
+            output_scale: Some(1.0),
+        };
+        let dir = items.join(item.id.to_string());
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("original.png"), &original)?;
+        std::fs::write(dir.join("item.json"), serde_json::to_vec(&item)?)?;
+    }
+    Ok(())
+}
+
 /// Startet Knips als eigenen Prozess wie nach einem Klick auf `knips://pin`, solange Knips noch nicht läuft
 /// (eigene Sandbox, Ausführen ersetzt). Liefert `true`, wenn der Link genau einmal ausgeführt wurde.
 fn start_link_child(out: &Path) -> Result<bool> {
     use std::io::Read;
     let dir = out.join("erststart");
-    std::fs::create_dir_all(&dir)?;
+    // Frühere Aufnahmen liegen auf einem Netzlaufwerk, das gerade fehlt. Bis 1.0.2 wartete der Start auf jede einzeln.
+    old_entries(&dir.join("sandbox").join("support").join("items"), 20, &|n| format!(r"\\192.0.2.1\knips\Knips {n}.png"))?;
+    let started = Instant::now();
     let mut child = std::process::Command::new(std::env::current_exe()?)
         .arg("knips://pin")
         .env("KNIPS_TEST_DIR", dir.join("sandbox"))
@@ -94,6 +120,7 @@ fn start_link_child(out: &Path) -> Result<bool> {
     for line in text.lines().filter(|l| l.starts_with("Erststart") || l.starts_with("OK") || l.starts_with("FEHLER")) {
         println!("     [Kindprozess] {line}");
     }
+    println!("     [Kindprozess] nach {:.1} s fertig", started.elapsed().as_secs_f64());
     Ok(status.is_some_and(|s| s.success()))
 }
 
@@ -922,6 +949,15 @@ fn record(seconds: f64) -> Result<()> {
 }
 
 fn perf() -> Result<()> {
+    // Die Liste liest Knips beim Start, noch vor dem Symbol in der Taskleiste.
+    let items = crate::paths::items_dir();
+    old_entries(&items, 2000, &|n| format!(r"C:\Weg\Knips {n}.png"))?;
+    for _ in 0..3 {
+        let t = Instant::now();
+        let store = Store::new(Arc::new(SettingsStore::load()));
+        println!("Start mit {} Aufnahmen: {} ms", store.items().len(), t.elapsed().as_millis());
+    }
+    std::fs::remove_dir_all(&items)?;
     let list = monitors::list();
     for i in 0..3 {
         let t = Instant::now();

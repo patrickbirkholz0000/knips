@@ -45,8 +45,6 @@ pub struct Knips {
     pub quit: Quit,
     /// Kürzel, die nicht registriert werden konnten.
     pub hotkey_failures: Mutex<Vec<HotkeyAction>>,
-    /// Einzeln für das Asset-Protokoll freigegebene Dateien im Ablageordner.
-    asset_files: Mutex<std::collections::HashSet<std::path::PathBuf>>,
     ocr_available: OnceLock<bool>,
     hevc_available: OnceLock<bool>,
     media_available: OnceLock<bool>,
@@ -145,8 +143,8 @@ impl Knips {
     }
 
     /// Was Fenster über das Asset-Protokoll lesen dürfen: die eigenen Ordner von Knips (Originale und
-    /// Vorschaubilder in `items`, Pins und Video-Vorschauen in `temp`) und aus dem Ablageordner nur die
-    /// Dateien eigener Aufnahmen (`allow_item_files`) — nie den ganzen, frei wählbaren Ordner.
+    /// Vorschaubilder in `items`, Pins und Video-Vorschauen in `temp`) und aus dem Ablageordner nur eine
+    /// Aufnahme, die gerade im Editor offen ist (`editor_source`) — nie den ganzen, frei wählbaren Ordner.
     pub fn allow_asset_dirs(&self) {
         let scope = self.app.asset_protocol_scope();
         for dir in [paths::items_dir(), paths::temp_dir()] {
@@ -155,22 +153,19 @@ impl Knips {
                 log::warn!("Asset-Freigabe {} fehlgeschlagen: {err}", dir.display());
             }
         }
-        self.allow_item_files(&self.store.items());
     }
 
-    /// Fertige Dateien dieser Aufnahmen für das Asset-Protokoll freigeben (Editor ohne Original).
-    pub fn allow_item_files(&self, items: &[knips_core::model::CaptureItem]) {
-        let scope = self.app.asset_protocol_scope();
-        let mut allowed = self.asset_files.lock();
-        for item in items {
-            let file = std::path::PathBuf::from(&item.file_path);
-            if file.is_absolute() && !allowed.contains(&file) {
-                if let Err(err) = scope.allow_file(&file) {
-                    log::warn!("Asset-Freigabe {} fehlgeschlagen: {err}", file.display());
-                }
-                allowed.insert(file);
+    /// Was ein Editor zeigt: das Original, sonst die Datei im Ablageordner. Die darf sein Fenster erst jetzt lesen. Tauri löst
+    /// den Pfad dafür auf, und auf einem Netzlaufwerk, das gerade fehlt, dauert das Sekunden. Bis 1.0.2 geschah es bei jedem
+    /// Start für jede Aufnahme, solange gab es weder Symbol noch Kürzel.
+    pub fn editor_source(&self, item: &knips_core::model::CaptureItem) -> std::path::PathBuf {
+        let source = self.store.source_path(item);
+        if !source.starts_with(paths::items_dir()) {
+            if let Err(err) = self.app.asset_protocol_scope().allow_file(&source) {
+                log::warn!("Asset-Freigabe {} fehlgeschlagen: {err}", source.display());
             }
         }
+        source
     }
 
     pub fn shutter(&self) {
@@ -254,7 +249,6 @@ pub fn setup(app: &AppHandle) -> anyhow::Result<()> {
         links: Links::default(),
         quit: Quit::default(),
         hotkey_failures: Mutex::new(vec![]),
-        asset_files: Mutex::new(Default::default()),
         ocr_available: OnceLock::new(),
         hevc_available: OnceLock::new(),
         media_available: OnceLock::new(),
@@ -263,7 +257,6 @@ pub fn setup(app: &AppHandle) -> anyhow::Result<()> {
 
     store.set_on_change(|items| {
         let k = knips();
-        k.allow_item_files(&items);
         k.emit("items-changed", items.clone());
         k.cards.sync(&items);
     });

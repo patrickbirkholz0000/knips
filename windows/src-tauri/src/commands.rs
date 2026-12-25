@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use knips_core::geometry::Rect;
 use knips_core::imageops;
@@ -360,14 +361,20 @@ pub fn open_item(app: &AppHandle, id: Id, tool: Option<String>) {
     }
 }
 
-/// Natives Herausziehen der Datei (wartet notfalls, bis sie fertig geschrieben ist).
+/// Natives Herausziehen der Datei (wartet notfalls, bis sie fertig geschrieben ist). Hat jemand die Maustaste solange schon
+/// losgelassen, zieht Knips nicht mehr: Windows ließe die Datei sonst fallen, wo der Zeiger gerade steht, etwa in einem Chat.
 #[tauri::command]
 pub fn item_start_drag(window: WebviewWindow, id: String) -> Res<()> {
     let item = item(&id)?;
     let app = window.app_handle().clone();
     count("drag_out");
     std::thread::spawn(move || {
+        let started = Instant::now();
         let Ok(item) = told(on_disk(item).map_err(|err| format!("{err:#}"))) else { return };
+        if started.elapsed() > Duration::from_millis(300) && !knips_platform::system::mouse_down() {
+            knips().hud.show("Die Datei war noch nicht fertig – bitte noch einmal ziehen", "error");
+            return;
+        }
         let file = PathBuf::from(&item.file_path);
         let thumb = knips().store.thumbnail_path(item.id);
         let _ = app.run_on_main_thread(move || {
@@ -387,7 +394,7 @@ pub fn perform(app: AppHandle, action: HotkeyAction) {
     // Erst schließen, dann ausführen — das Panel soll nie im Screenshot landen.
     crate::menu::close(&app);
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        std::thread::sleep(Duration::from_millis(120));
         knips().coordinator.perform(action);
     });
 }
@@ -401,11 +408,20 @@ pub fn open_image_file(app: AppHandle) {
 /// Ablageordner im Explorer öffnen — nur als Ordner (`shell::open_folder`), nie über die Standard-App eines
 /// beliebigen Pfads: Ein Programm oder eine Datei an dieser Stelle würde sonst gestartet.
 #[tauri::command]
-pub fn open_save_folder(app: AppHandle) -> Res<()> {
+pub async fn open_save_folder(app: AppHandle) -> Res<()> {
     crate::menu::close(&app);
-    let folder = knips().settings.save_folder();
-    crate::paths::ensure(&folder);
-    knips_platform::shell::open_folder(&folder).map_err(err)
+    told(
+        blocking(|| {
+            let folder = knips().settings.save_folder();
+            crate::paths::ensure(&folder);
+            if !folder.is_dir() {
+                log::warn!("Ablageordner nicht erreichbar: {}", folder.display());
+                anyhow::bail!("Der Ablageordner ist gerade nicht erreichbar");
+            }
+            knips_platform::shell::open_folder(&folder)
+        })
+        .await,
+    )
 }
 
 #[tauri::command]
@@ -538,10 +554,14 @@ pub fn folder_reachable(folder: &Path) -> bool {
 }
 
 #[tauri::command]
-pub fn purge_originals() {
-    let k = knips();
-    k.cards.dismiss_all();
-    k.store.purge_originals();
+pub async fn purge_originals() -> Res<()> {
+    blocking(|| {
+        let k = knips();
+        k.cards.dismiss_all();
+        k.store.purge_originals();
+        Ok(())
+    })
+    .await
 }
 
 // ------------------------------------------------------------------ Karten

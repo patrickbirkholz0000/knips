@@ -3,7 +3,6 @@
 //! (`src/editor/renderer.ts`); hier kommen die fertigen Pixel an.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
@@ -49,9 +48,8 @@ impl Editors {
     pub fn open(&self, id: Id) -> Result<EditorSession> {
         let k = knips();
         // Original muss auf der Platte liegen, bevor die Seite es lädt.
-        let item = k.store.settled(id).ok_or_else(|| anyhow!("Aufnahme nicht gefunden"))?;
-        let original = k.store.original_path(&item);
-        let original_path = if original.exists() { original } else { PathBuf::from(&item.file_path) };
+        let item = k.store.with_original(id).ok_or_else(|| anyhow!("Aufnahme nicht gefunden"))?;
+        let original_path = k.editor_source(&item);
         if !original_path.exists() {
             return Err(anyhow!("Das Original zu „{}“ ist nicht mehr vorhanden.", item.title()));
         }

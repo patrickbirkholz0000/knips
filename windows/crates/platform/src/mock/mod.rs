@@ -1082,7 +1082,12 @@ pub mod autostart {
 }
 
 pub mod system {
-    //! Angaben für die Nutzungsstatistik, wer Knips gestartet hat, freier Speicherplatz.
+    //! Angaben für die Nutzungsstatistik, wer Knips gestartet hat, freier Speicherplatz, gedrückte Maustasten.
+
+    /// Hält jemand gerade eine Maustaste gedrückt?
+    pub fn mouse_down() -> bool {
+        false
+    }
 
     /// Freier Speicherplatz (für diesen Benutzer) auf dem Laufwerk von `folder`, in Bytes.
     pub fn free_space(folder: &std::path::Path) -> Option<u64> {

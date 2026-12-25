@@ -1,4 +1,5 @@
-//! Angaben für die Nutzungsstatistik (Windows-Version, Anzeigesprache), wer Knips gestartet hat, freier Speicherplatz.
+//! Angaben für die Nutzungsstatistik (Windows-Version, Anzeigesprache), wer Knips gestartet hat, freier Speicherplatz,
+//! gedrückte Maustasten.
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,7 @@ use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 
 use super::util::{from_wide, wide, wide_path};
 
@@ -59,6 +61,12 @@ pub fn ui_language() -> String {
     } else {
         String::new()
     }
+}
+
+/// Hält jemand gerade eine Maustaste gedrückt? Links oder rechts, denn wer sie vertauscht hat, zieht mit der rechten.
+pub fn mouse_down() -> bool {
+    // SAFETY: einfache Abfragen; das oberste Bit heißt „gedrückt“.
+    [VK_LBUTTON, VK_RBUTTON].iter().any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
 }
 
 /// Freier Speicherplatz (für diesen Benutzer) auf dem Laufwerk von `folder`, in Bytes.

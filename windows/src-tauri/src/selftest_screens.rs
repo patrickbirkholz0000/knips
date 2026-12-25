@@ -190,6 +190,22 @@ pub fn cards(app: &AppHandle, out: &Path) -> Result<()> {
     testinput::drag_across(from, (explorer.rect.x + explorer.rect.width * 3 / 4, explorer.rect.y + explorer.rect.height * 3 / 5));
     let landed = eventually(10, || std::fs::read(&copy).is_ok_and(|copy| std::fs::read(file(item)).is_ok_and(|original| copy == original)));
     check.ok("In einen Ordner gezogen: dort liegt eine Kopie, das Original bleibt", landed && editors() == 0, format!("{:?} aus {from:?}, da {}", explorer.rect, copy.exists()));
+    // Losgelassen, bevor die Datei fertig war: Sie darf nicht dort landen, wo der Zeiger gerade steht.
+    *k.store.slow_folder.lock() = Duration::from_secs(8);
+    let fresh = k.store.add_image(sample::sample_image(640, 360, 1.0), 1.0, None, Some("Noch nicht fertig".into()))?;
+    k.cards.show(fresh.clone(), m.clone());
+    let there = wait_js(&window, &format!("document.querySelector('{}') ? 'ja' : ''", card(&fresh, "")), "ja", 5);
+    let from = hover_on(&window, &card(&fresh, ""), (0.5, 0.07))?;
+    shown();
+    testinput::drag_across(from, (explorer.rect.x + explorer.rect.width * 3 / 4, explorer.rect.y + explorer.rect.height * 3 / 5));
+    let early = k.store.writing();
+    let told = eventually(12, || TEST_SHOWN.lock().iter().any(|t| t.starts_with("Die Datei war noch nicht fertig")));
+    let fresh = k.store.settled(fresh.id).context("Noch nicht fertig")?;
+    pause(1000);
+    let dropped = target.join("Noch nicht fertig.png").exists();
+    check.ok("Losgelassen, bevor die Datei fertig war: fällt nirgends hin, Knips sagt es", there && early && told && !dropped && file(&fresh).is_file(), format!("{:?}, dort {dropped}", shown()));
+    *k.store.slow_folder.lock() = Duration::ZERO;
+    k.cards.dismiss(fresh.id);
     testinput::close_window(explorer.hwnd);
     eventually(5, || folder().is_none());
     click_on(&window, &card(item, ""), (0.5, 0.07))?;

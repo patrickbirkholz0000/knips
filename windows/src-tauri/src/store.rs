@@ -10,11 +10,14 @@
 //! von dort legt Knips sie in die Ablage, sobald es wieder geht (`place_kept`). Solange die Datei nicht liegt, zeigt
 //! der Eintrag auf der Platte auf das Original: Nach einem Absturz mittendrin holt der nächste Start sie nach
 //! (`recover`).
+//!
+//! Auf den Ablageordner wartet niemand: Ein Netzlaufwerk, das schläft oder gerade fehlt, antwortet erst nach vielen Sekunden.
+//! Karte, Zwischenablage und Editor kommen trotzdem gleich, die Datei legt der Hintergrund ab (`reserve_soon`, `with_original`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{anyhow, Result};
@@ -125,10 +128,16 @@ pub struct Store {
     on_change: Mutex<Option<Box<dyn Fn(Vec<CaptureItem>) + Send + Sync>>>,
     on_error: Mutex<Option<Box<dyn Fn(&str, String) + Send + Sync>>>,
     on_notice: Mutex<Option<Box<dyn Fn(&str) + Send + Sync>>>,
+    /// Nur Selbsttests: So lange lässt sich der eingestellte Ablageordner Zeit.
+    #[cfg(feature = "dev")]
+    pub slow_folder: Mutex<Duration>,
 }
 
 /// Vermerk in einem Ordner, der gerade gelöscht wird (`discard`).
 const DISCARDED: &str = "geloescht";
+
+/// So lange wartet eine neue Aufnahme auf ihren Platz im Ablageordner.
+const PATIENCE: Duration = Duration::from_millis(400);
 
 impl Store {
     pub fn new(settings: Arc<SettingsStore>) -> Self {
@@ -142,6 +151,8 @@ impl Store {
             on_change: Mutex::new(None),
             on_error: Mutex::new(None),
             on_notice: Mutex::new(None),
+            #[cfg(feature = "dev")]
+            slow_folder: Mutex::default(),
         };
         store.load();
         store
@@ -202,6 +213,11 @@ impl Store {
         };
         self.directory(item.id).join(name)
     }
+    /// Woraus sich eine Aufnahme bearbeiten lässt: das Original, sonst die Datei im Ablageordner.
+    pub fn source_path(&self, item: &CaptureItem) -> PathBuf {
+        let original = self.original_path(item);
+        if original.exists() { original } else { PathBuf::from(&item.file_path) }
+    }
     pub fn document_path(&self, id: Id) -> PathBuf {
         self.directory(id).join("document.json")
     }
@@ -231,12 +247,14 @@ impl Store {
         let base = name.unwrap_or_else(|| image_name(&created));
         let ext = promise.format.extension();
         let id = Uuid::new_v4();
-        let slot = self.reserve(id, &base, ext);
+        let (slot, later) = self.reserve_soon(id, &base, ext);
+        // Antwortet der Ordner noch nicht, gilt der Name, der es werden soll. `settle_file` zieht ihn nach.
+        let file = slot.as_ref().map_or_else(|| self.settings.save_folder().join(format!("{base}.{ext}")), |s| s.path.clone());
         let item = CaptureItem {
             id,
             kind: CaptureKind::Image,
             created_at: created.timestamp_millis(),
-            file_path: slot.path.to_string_lossy().into_owned(),
+            file_path: file.to_string_lossy().into_owned(),
             pixel_width: ((image.width() as f64) * factor).round() as u32,
             pixel_height: ((image.height() as f64) * factor).round() as u32,
             scale,
@@ -274,11 +292,14 @@ impl Store {
                 }
                 None => errors.push("Das Original konnte nicht kodiert werden.".into()),
             }
+            let slot = slot.or_else(|| later.recv().ok());
             let placed = match promise.data() {
-                Some(data) => this.place(id, &base, ext, Some(slot), &|path| write_atomic(path, &data)),
+                Some(data) => this.place(id, &base, ext, slot, &|path| write_atomic(path, &data)),
                 None => {
-                    this.release(&slot.path);
-                    Err(format!("„{}“ konnte nicht kodiert werden.", display_name(&slot.path)))
+                    if let Some(slot) = slot {
+                        this.release(&slot.path);
+                    }
+                    Err(format!("„{}“ konnte nicht kodiert werden.", display_name(&file)))
                 }
             };
             let result = match placed {
@@ -442,6 +463,26 @@ impl Store {
         self.item(id)
     }
 
+    /// Der Eintrag, sobald sich die Aufnahme bearbeiten lässt. Bei einer neuen genügt das Original, es kommt zuerst auf die
+    /// Platte; die Datei im Ablageordner darf noch dauern. Danach gilt `settled`, sonst fehlte ein eben gespeicherter
+    /// Bearbeitungsstand.
+    pub fn with_original(&self, id: Id) -> Option<CaptureItem> {
+        loop {
+            let (item, new) = {
+                let inner = self.inner.lock();
+                let item = inner.items.iter().find(|i| i.id == id)?.clone();
+                (item, inner.unplaced.contains(&id) && inner.pending.get(&id) == Some(&1))
+            };
+            if !new {
+                return self.settled(id);
+            }
+            if self.original_path(&item).is_file() {
+                return Some(item);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     pub fn memory_image(&self, id: Id) -> Option<Arc<RgbaImage>> {
         self.inner.lock().memory.iter().find(|(i, _)| *i == id).map(|(_, img)| img.clone())
     }
@@ -484,12 +525,12 @@ impl Store {
         inner.memory_until = None;
     }
 
-    /// Original laden: aus dem Speicher, sonst von der Platte (wartet auf laufende Schreibvorgänge).
+    /// Original laden: aus dem Speicher, sonst von der Platte (wartet, bis es dort liegt).
     pub fn load_original(&self, item: &CaptureItem) -> Result<Arc<RgbaImage>> {
         if let Some(img) = self.memory_image(item.id) {
             return Ok(img);
         }
-        self.wait_until_written(item.id);
+        self.with_original(item.id);
         imageops::load(&self.original_path(item))
             .or_else(|_| imageops::load(Path::new(&item.file_path)))
             .map(Arc::new)
@@ -594,7 +635,8 @@ impl Store {
     /// Wechseldatenträgern und Laufwerken ohne Papierkorb — dann vorher fragen (`delete_permanently`).
     pub fn can_trash(&self, item: &CaptureItem) -> bool {
         let file = Path::new(&item.file_path);
-        !file.exists() || knips_platform::shell::can_trash(file)
+        let coming = self.inner.lock().pending.contains_key(&item.id);
+        (!coming && !file.exists()) || knips_platform::shell::can_trash(file)
     }
 
     /// Löschen: Datei im Ablageordner in den Papierkorb, Original + Bearbeitungsstand + Vorschaubilder weg.
@@ -818,7 +860,7 @@ impl Store {
         // Originale + Bearbeitungsstand verfallen nach der eingestellten Frist; die Dateien im Ablageordner bleiben.
         let cutoff = self.cutoff();
         let mut loaded = vec![];
-        for dir in dirs.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        for dir in dirs.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()) {
             if dir.join(DISCARDED).exists() {
                 discard(&dir);
                 continue;
@@ -859,20 +901,29 @@ impl Store {
         out
     }
 
-    /// Freier Dateiname im Ordner — und sofort reserviert, unter derselben Sperre: Zwei Aufnahmen in derselben
-    /// Sekunde (zwei Threads) bekämen sonst denselben Namen, und die zweite überschriebe die erste. Wer den Namen
-    /// holt, gibt ihn wieder frei, sobald die Datei liegt (`release`).
+    /// Freier Dateiname im Ordner, sofort reserviert: Zwei Aufnahmen in derselben Sekunde (zwei Threads) bekämen sonst
+    /// denselben Namen, und die zweite überschriebe die erste. Wer den Namen holt, gibt ihn wieder frei, sobald die Datei
+    /// liegt (`release`). Erst reservieren, dann nachsehen: So kann niemand dazwischen dort schreiben, und auf die Antwort
+    /// eines Netzlaufwerks wartet keiner, der nur die Liste braucht.
     fn reserve_in(&self, folder: &Path, base: &str, ext: &str) -> Result<PathBuf, String> {
+        #[cfg(feature = "dev")]
+        if folder == self.settings.save_folder() {
+            let slow = *self.slow_folder.lock();
+            std::thread::sleep(slow);
+        }
         std::fs::create_dir_all(folder).map_err(|err| format!("Der Ordner {} ist nicht erreichbar: {err}", folder.display()))?;
-        let mut inner = self.inner.lock();
         let mut path = folder.join(format!("{base}.{ext}"));
         let mut n = 2;
-        while path.exists() || inner.reserved.contains(&path) {
+        loop {
+            if self.inner.lock().reserved.insert(path.clone()) {
+                if !path.exists() {
+                    return Ok(path);
+                }
+                self.release(&path);
+            }
             path = folder.join(format!("{base} ({n}).{ext}"));
             n += 1;
         }
-        inner.reserved.insert(path.clone());
-        Ok(path)
     }
 
     fn release(&self, path: &Path) {
@@ -892,6 +943,16 @@ impl Store {
         }
         // Nicht einmal der eigene Ordner geht: Das Schreiben scheitert dann auch und wird gemeldet.
         Slot { place: Place::Kept, path: self.directory(id).join(format!("{base}.{ext}")), failure }
+    }
+
+    /// `reserve` im Hintergrund: der Platz, falls er sich gleich findet, sonst kommt er später über den Kanal.
+    fn reserve_soon(self: &Arc<Self>, id: Id, base: &str, ext: &'static str) -> (Option<Slot>, mpsc::Receiver<Slot>) {
+        let (tx, rx) = mpsc::channel();
+        let (this, base) = (self.clone(), base.to_string());
+        std::thread::spawn(move || {
+            let _ = tx.send(this.reserve(id, &base, ext));
+        });
+        (rx.recv_timeout(PATIENCE).ok(), rx)
     }
 
     /// Legt die Datei einer Aufnahme im ersten Ordner ab, in dem `write` gelingt: eingestellter Ablageordner,
@@ -980,8 +1041,9 @@ impl Store {
     fn place_kept_if_reachable(self: &Arc<Self>) {
         let (any, last_ok) = {
             let inner = self.inner.lock();
-            let kept = inner.items.iter().any(|i| self.is_kept(i) && !inner.pending.contains_key(&i.id));
-            (kept, inner.items.first().is_some_and(|i| !self.is_kept(i)))
+            let settled = |i: &CaptureItem| !inner.pending.contains_key(&i.id);
+            let kept = inner.items.iter().any(|i| self.is_kept(i) && settled(i));
+            (kept, inner.items.first().is_some_and(|i| !self.is_kept(i) && settled(i)))
         };
         if any && last_ok {
             self.place_kept();
@@ -1302,16 +1364,15 @@ fn discard(dir: &Path) {
 /// Löschen aus Karte oder Verlauf. Liegt die Datei auf einem Laufwerk ohne Papierkorb (Netzlaufwerk,
 /// USB-Stick, „sofort löschen“ eingestellt), fragt Knips vorher — sonst wäre sie ohne Rückfrage weg.
 pub fn delete_item(item: CaptureItem) {
-    let k = crate::app::knips();
-    if k.store.can_trash(&item) {
-        k.cards.dismiss(item.id);
-        k.store.delete(&item);
-        return;
-    }
-    // Rückfrage nicht im Haupt-Thread (der Dialog blockiert, bis geantwortet ist).
+    // Nicht im Haupt-Thread: Ein fehlendes Netzlaufwerk antwortet erst nach Sekunden, und der Dialog blockiert, bis geantwortet ist.
     std::thread::spawn(move || {
         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
         let k = crate::app::knips();
+        if k.store.can_trash(&item) {
+            k.cards.dismiss(item.id);
+            k.store.delete(&item);
+            return;
+        }
         let file = PathBuf::from(&item.file_path);
         let folder = file.parent().map(|p| p.display().to_string()).unwrap_or_default();
         let confirmed = k
